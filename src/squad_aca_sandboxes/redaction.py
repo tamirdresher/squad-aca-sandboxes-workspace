@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -9,14 +10,15 @@ _RESOURCE_ID = re.compile(r"/subscriptions/[^\s\"']+", re.IGNORECASE)
 _SUBSCRIPTION_KEY_VALUE = re.compile(r"(subscription(?:_id|Id)?\s*[=:]\s*)[^\s,\"'}]+", re.IGNORECASE)
 
 
-def opaque_id(value: str | None, *, prefix: str = "id") -> str:
+def opaque_id(value: object | None, *, prefix: str = "id", unavailable: str = "id-unavailable") -> str:
     """Return a stable-looking, non-sensitive representation for logs."""
-    if not value:
-        return f"{prefix}:<none>"
+    if value is None:
+        return f"{prefix}:<{unavailable}>"
     cleaned = str(value)
-    if len(cleaned) <= 8 and not _GUID.search(cleaned):
-        return f"{prefix}:<{cleaned}>"
-    return f"{prefix}:<{cleaned[:4]}...{cleaned[-4:]}:{len(cleaned)}>"
+    if not cleaned:
+        return f"{prefix}:<{unavailable}>"
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
+    return f"{prefix}:<{digest}>"
 
 
 def redact_text(value: object) -> str:

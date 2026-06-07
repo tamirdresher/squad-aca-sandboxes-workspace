@@ -8,6 +8,9 @@ from .command_catalog import ARTIFACT_PATH, COMMANDS, get_command
 from .models import ExecResult
 from .redaction import opaque_id, redact_text
 
+CREATED_SANDBOX_ID_UNAVAILABLE = "created-sandbox-id-unavailable-from-sdk"
+CREATED_SNAPSHOT_ID_UNAVAILABLE = "created-snapshot-id-unavailable-from-sdk"
+
 
 class SandboxWorkspace(Protocol):
     log_id: str
@@ -120,8 +123,7 @@ class AzureSandboxWorkspace:
         self.config = config
         self._group_client = group_client or self._build_group_client(config)
         self._sandbox = self._resolve_sandbox()
-        sandbox_id = getattr(self._sandbox, "id", config.sandbox_id)
-        self.log_id = opaque_id(str(sandbox_id), prefix="aca-sandbox")
+        self.log_id = _sandbox_log_id(self._sandbox, config)
 
     @staticmethod
     def _build_group_client(config: AzureSandboxConfig) -> object:
@@ -183,7 +185,11 @@ class AzureSandboxWorkspace:
         if not self.config.create_snapshot:
             return None
         snapshot = self._sandbox.begin_create_snapshot(name="squad-part3-workspace").result()
-        return opaque_id(str(getattr(snapshot, "id", None)), prefix="snapshot")
+        return opaque_id(
+            getattr(snapshot, "id", None),
+            prefix="snapshot",
+            unavailable=CREATED_SNAPSHOT_ID_UNAVAILABLE,
+        )
 
     def suspend(self) -> None:
         if self.config.suspend_at_end:
@@ -196,6 +202,19 @@ class AzureSandboxWorkspace:
 def _resume_if_supported(sandbox: object) -> None:
     if hasattr(sandbox, "resume"):
         sandbox.resume()
+
+
+def _sandbox_log_id(sandbox: object, config: AzureSandboxConfig) -> str:
+    sdk_id = getattr(sandbox, "id", None)
+    if sdk_id:
+        return opaque_id(sdk_id, prefix="aca-sandbox")
+    if config.sandbox_id:
+        return opaque_id(config.sandbox_id, prefix="aca-sandbox")
+    return opaque_id(
+        None,
+        prefix="aca-sandbox",
+        unavailable=CREATED_SANDBOX_ID_UNAVAILABLE,
+    )
 
 
 def _default_deny_egress_policy() -> object:

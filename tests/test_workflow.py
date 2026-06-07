@@ -15,8 +15,14 @@ from squad_aca_sandboxes.command_catalog import (
     _build_prepare_workspace_shell,
     get_command,
 )
-from squad_aca_sandboxes.redaction import redact_for_publication, redact_text
-from squad_aca_sandboxes.sandbox_client import AzureSandboxConfig, AzureSandboxWorkspace, LocalSandboxWorkspace
+from squad_aca_sandboxes.redaction import opaque_id, redact_for_publication, redact_text
+from squad_aca_sandboxes.sandbox_client import (
+    CREATED_SANDBOX_ID_UNAVAILABLE,
+    CREATED_SNAPSHOT_ID_UNAVAILABLE,
+    AzureSandboxConfig,
+    AzureSandboxWorkspace,
+    LocalSandboxWorkspace,
+)
 from squad_aca_sandboxes.workflow import run_workflow
 
 
@@ -168,6 +174,56 @@ class AzureClientTests(unittest.TestCase):
         self.assertEqual("Deny", kwargs["egress_policy"].default_action)
         self.assertEqual(600, kwargs["auto_suspend_seconds"])
 
+    def test_azure_create_sandbox_without_sdk_id_uses_sanitized_placeholder(self) -> None:
+        class FakeEgressPolicy:
+            default_action = "Deny"
+
+        sandbox = Mock(id=None)
+        poller = Mock()
+        poller.result.return_value = sandbox
+        group_client = Mock()
+        group_client.begin_create_sandbox.return_value = poller
+        config = AzureSandboxConfig(
+            subscription_id="sub",
+            resource_group="rg",
+            sandbox_group="sbg",
+            region="eastus2",
+            create_if_missing=True,
+        )
+
+        with patch(
+            "squad_aca_sandboxes.sandbox_client._default_deny_egress_policy",
+            return_value=FakeEgressPolicy(),
+        ):
+            workspace = AzureSandboxWorkspace(config, group_client=group_client)
+
+        self.assertEqual(f"aca-sandbox:<{CREATED_SANDBOX_ID_UNAVAILABLE}>", workspace.log_id)
+        self.assertNotIn("None", workspace.log_id)
+
+    def test_snapshot_without_sdk_id_uses_sanitized_placeholder(self) -> None:
+        sandbox = Mock(id="sbx-created")
+        snapshot = Mock(id=None)
+        poller = Mock()
+        poller.result.return_value = snapshot
+        sandbox.begin_create_snapshot.return_value = poller
+        config = AzureSandboxConfig(
+            subscription_id="sub",
+            resource_group="rg",
+            sandbox_group="sbg",
+            region="eastus2",
+            sandbox_id="sbx",
+            create_snapshot=True,
+            egress_preconfigured_ack=True,
+        )
+        group_client = Mock()
+        group_client.get_sandbox_client.return_value = sandbox
+        workspace = AzureSandboxWorkspace(config, group_client=group_client)
+
+        snapshot_log_id = workspace.capture_snapshot()
+
+        self.assertEqual(f"snapshot:<{CREATED_SNAPSHOT_ID_UNAVAILABLE}>", snapshot_log_id)
+        self.assertNotIn("None", snapshot_log_id or "")
+
     def test_existing_sandbox_requires_preconfigured_egress_ack(self) -> None:
         config = AzureSandboxConfig(
             subscription_id="sub",
@@ -195,6 +251,16 @@ class AzureClientTests(unittest.TestCase):
         self.assertIn("/subscriptions/<redacted>", str(redacted))
         self.assertIn("subscription_id=<redacted>", str(redacted))
         self.assertEqual("/subscriptions/<redacted>", redact_text(resource_id))
+
+    def test_opaque_id_never_emits_raw_ids_or_none(self) -> None:
+        sandbox_log_id = opaque_id("sandbox-123", prefix="aca-sandbox")
+        missing_log_id = opaque_id(None, prefix="aca-sandbox", unavailable=CREATED_SANDBOX_ID_UNAVAILABLE)
+
+        self.assertTrue(sandbox_log_id.startswith("aca-sandbox:<"))
+        self.assertNotIn("sandbox-123", sandbox_log_id)
+        self.assertNotIn("None", sandbox_log_id)
+        self.assertEqual(f"aca-sandbox:<{CREATED_SANDBOX_ID_UNAVAILABLE}>", missing_log_id)
+        self.assertNotIn("None", missing_log_id)
 
 
 if __name__ == "__main__":
