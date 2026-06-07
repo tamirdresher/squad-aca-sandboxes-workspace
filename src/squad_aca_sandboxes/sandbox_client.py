@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 from typing import Protocol
 
-from .command_catalog import ARTIFACT_PATH, COMMANDS, get_command
+from .command_catalog import ARTIFACT_PATH, get_command
 from .models import ExecResult
 from .redaction import opaque_id, redact_text
 
@@ -50,6 +50,10 @@ class LocalSandboxWorkspace:
             if artifact is None:
                 return ExecResult(command_id, "", "artifact missing", 3)
             return ExecResult(command_id, artifact, "", 0)
+        if command_id == "inspect_toolchain":
+            return ExecResult(command_id, "local toolchain inspection simulated\n", "", 0)
+        if command_id == "copilot_squad_proof":
+            return ExecResult(command_id, "", "copilot_squad_proof requires azure sandbox mode", 9)
         raise AssertionError("get_command should reject unsupported commands")
 
     def capture_snapshot(self) -> str | None:
@@ -114,6 +118,19 @@ def _env_bool(name: str, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _real_agent_proof_level() -> str:
+    return os.getenv("SQUAD_REAL_AGENT_PROOF_LEVEL", "versions").strip().lower()
+
+
+def _require_real_agent_proof_gate() -> None:
+    if not _env_bool("SQUAD_COPILOT_EGRESS_ACK", False):
+        raise RuntimeError("SQUAD_COPILOT_EGRESS_ACK=true is required for prompt-level proof")
+    if not _env_bool("SQUAD_COPILOT_CREDENTIALS_ACK", False):
+        raise RuntimeError("SQUAD_COPILOT_CREDENTIALS_ACK=true is required for prompt-level proof")
+    if not os.getenv("SQUAD_ACA_GITHUB_TOKEN"):
+        raise RuntimeError("SQUAD_ACA_GITHUB_TOKEN is required for prompt-level proof")
 
 
 class AzureSandboxWorkspace:
@@ -236,4 +253,19 @@ def build_workspace(mode: str, workspace_id: str) -> SandboxWorkspace:
 
 
 def command_plan() -> list[str]:
-    return list(COMMANDS.keys())
+    commands = ["prepare_workspace", "analyze_workspace", "read_artifact"]
+    proof_enabled = _env_bool("SQUAD_REAL_AGENT_PROOF", False)
+    if _env_bool("SQUAD_REAL_AGENT_PROOF_REQUIRED", False) and not proof_enabled:
+        raise RuntimeError("SQUAD_REAL_AGENT_PROOF=true is required when SQUAD_REAL_AGENT_PROOF_REQUIRED=true")
+    if not proof_enabled:
+        return commands
+
+    level = _real_agent_proof_level()
+    if level not in {"versions", "prompt"}:
+        raise RuntimeError("SQUAD_REAL_AGENT_PROOF_LEVEL must be 'versions' or 'prompt'")
+
+    commands.append("inspect_toolchain")
+    if level == "prompt":
+        _require_real_agent_proof_gate()
+        commands.append("copilot_squad_proof")
+    return commands

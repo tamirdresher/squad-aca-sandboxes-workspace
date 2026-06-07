@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
-from .redaction import redact_for_publication
+from .redaction import redact_for_publication, redact_text
 from .workflow import run_workflow
 
 
 def main() -> None:
     mode = os.getenv("SQUAD_SANDBOX_MODE", "local").strip().lower()
-    state = run_workflow(mode=mode)
+    try:
+        state = run_workflow(mode=mode)
+    except RuntimeError as exc:
+        print("ERROR: " + redact_text(exc), file=sys.stderr)
+        raise SystemExit(1) from exc
     output = {
         "mode": state.mode,
         "workspaceId": state.workspace_id,

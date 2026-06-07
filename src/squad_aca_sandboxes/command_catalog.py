@@ -86,6 +86,114 @@ def _build_read_artifact_shell(artifact_path: str = ARTIFACT_PATH) -> str:
     return f"set -eu\ncat {shlex.quote(artifact_path)}\n"
 
 
+def _build_inspect_toolchain_shell() -> str:
+    return "set -u\n" + _python_heredoc(
+        """
+        import shutil
+        import subprocess
+
+        CHECKS = (
+            ("copilot_version", ("copilot", "--version")),
+            ("copilot_help", ("copilot", "--help")),
+            ("gh_version", ("gh", "--version")),
+            ("node_version", ("node", "--version")),
+            ("npm_version", ("npm", "--version")),
+            ("squad_help", ("squad", "--help")),
+        )
+
+        for label, argv in CHECKS:
+            executable = argv[0]
+            if shutil.which(executable) is None:
+                print(label + ": unavailable")
+                continue
+            result = subprocess.run(
+                argv,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            output = (result.stdout or result.stderr).strip().splitlines()
+            first_line = output[0] if output else "<no output>"
+            print(label + ": exit=" + str(result.returncode) + " " + first_line[:200])
+        """
+    )
+
+
+def _build_copilot_squad_proof_shell() -> str:
+    return "set -eu\n" + _python_heredoc(
+        """
+        import os
+        import secrets
+        import shutil
+        import subprocess
+        import sys
+
+        def enabled(name: str) -> bool:
+            return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+        if not enabled("SQUAD_REAL_AGENT_PROOF"):
+            sys.exit("SQUAD_REAL_AGENT_PROOF must be true for copilot_squad_proof")
+        if os.getenv("SQUAD_REAL_AGENT_PROOF_LEVEL", "versions").strip().lower() != "prompt":
+            sys.exit("SQUAD_REAL_AGENT_PROOF_LEVEL must be prompt for copilot_squad_proof")
+        if not enabled("SQUAD_COPILOT_EGRESS_ACK"):
+            sys.exit("SQUAD_COPILOT_EGRESS_ACK must be true for copilot_squad_proof")
+        if not enabled("SQUAD_COPILOT_CREDENTIALS_ACK"):
+            sys.exit("SQUAD_COPILOT_CREDENTIALS_ACK must be true for copilot_squad_proof")
+
+        token = os.getenv("SQUAD_ACA_GITHUB_TOKEN", "")
+        if not token:
+            sys.exit("SQUAD_ACA_GITHUB_TOKEN is required for copilot_squad_proof")
+        for executable in ("copilot", "squad"):
+            if shutil.which(executable) is None:
+                sys.exit(executable + " is required for copilot_squad_proof")
+
+        nonce = secrets.token_hex(12)
+        env = os.environ.copy()
+        env["GH_TOKEN"] = token
+        prompt = (
+            "Return exactly this line and nothing else: "
+            f"SQUAD_ACA_PROOF_NONCE={nonce}"
+        )
+
+        squad_status = subprocess.run(
+            ("squad", "status"),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        print("squad_status_exit=" + str(squad_status.returncode))
+
+        copilot_result = subprocess.run(
+            (
+                "copilot",
+                "-p",
+                prompt,
+                "--silent",
+                "--no-color",
+                "--no-custom-instructions",
+                "--disable-builtin-mcps",
+                "--disallow-temp-dir",
+            ),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            env=env,
+        )
+        print("copilot_exit=" + str(copilot_result.returncode))
+        print(copilot_result.stdout.strip())
+        if copilot_result.stderr.strip():
+            print(copilot_result.stderr.strip(), file=sys.stderr)
+        if copilot_result.returncode != 0:
+            sys.exit(copilot_result.returncode)
+        if nonce not in copilot_result.stdout:
+            sys.exit("Copilot proof response did not include the expected fresh nonce")
+        """
+    )
+
+
 COMMANDS: dict[str, SandboxCommand] = {
     "prepare_workspace": SandboxCommand(
         command_id="prepare_workspace",
@@ -101,6 +209,16 @@ COMMANDS: dict[str, SandboxCommand] = {
         command_id="read_artifact",
         description="Read the generated review artifact.",
         shell=_build_read_artifact_shell(),
+    ),
+    "inspect_toolchain": SandboxCommand(
+        command_id="inspect_toolchain",
+        description="Inspect copilot, gh, node, npm, and squad versions/help without authentication.",
+        shell=_build_inspect_toolchain_shell(),
+    ),
+    "copilot_squad_proof": SandboxCommand(
+        command_id="copilot_squad_proof",
+        description="Run the gated fixed Copilot/Squad prompt proof with a fresh nonce.",
+        shell=_build_copilot_squad_proof_shell(),
     ),
 }
 

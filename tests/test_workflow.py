@@ -22,6 +22,7 @@ from squad_aca_sandboxes.sandbox_client import (
     AzureSandboxConfig,
     AzureSandboxWorkspace,
     LocalSandboxWorkspace,
+    command_plan,
 )
 from squad_aca_sandboxes.workflow import run_workflow
 
@@ -60,11 +61,23 @@ class WorkflowTests(unittest.TestCase):
             workspace.exec_command("rm_everything")
 
     def test_catalog_contains_only_allowlisted_deterministic_commands(self) -> None:
-        self.assertEqual(["prepare_workspace", "analyze_workspace", "read_artifact"], list(COMMANDS))
+        self.assertEqual(
+            [
+                "prepare_workspace",
+                "analyze_workspace",
+                "read_artifact",
+                "inspect_toolchain",
+                "copilot_squad_proof",
+            ],
+            list(COMMANDS),
+        )
         for command_id in COMMANDS:
             command = get_command(command_id)
             self.assertNotIn("{user", command.shell)
             self.assertNotIn("$(", command.shell)
+            self.assertNotIn("rm -rf", command.shell)
+            self.assertNotIn("curl ", command.shell)
+            self.assertNotIn("wget ", command.shell)
 
     def test_embedded_python_payloads_compile(self) -> None:
         compiled_payloads = 0
@@ -73,7 +86,27 @@ class WorkflowTests(unittest.TestCase):
                 compile(payload, f"<sandbox-command:{command_id}>", "exec")
                 compiled_payloads += 1
 
-        self.assertEqual(2, compiled_payloads)
+        self.assertEqual(4, compiled_payloads)
+
+    def test_toolchain_inspection_command_has_no_auth_dependency(self) -> None:
+        shell = get_command("inspect_toolchain").shell
+
+        self.assertIn("copilot", shell)
+        self.assertIn("squad", shell)
+        self.assertNotIn("SQUAD_ACA_GITHUB_TOKEN", shell)
+        self.assertNotIn("GH_TOKEN", shell)
+
+    def test_copilot_squad_proof_command_uses_fixed_gates_and_prompt(self) -> None:
+        shell = get_command("copilot_squad_proof").shell
+
+        self.assertIn("SQUAD_REAL_AGENT_PROOF", shell)
+        self.assertIn("SQUAD_COPILOT_EGRESS_ACK", shell)
+        self.assertIn("SQUAD_COPILOT_CREDENTIALS_ACK", shell)
+        self.assertIn("SQUAD_ACA_GITHUB_TOKEN", shell)
+        self.assertIn("SQUAD_ACA_PROOF_NONCE=", shell)
+        self.assertIn('"copilot"', shell)
+        self.assertIn('"-p"', shell)
+        self.assertNotIn("input(", shell)
 
     def test_embedded_python_payloads_run_in_local_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as workspace_dir:
@@ -101,6 +134,57 @@ class WorkflowTests(unittest.TestCase):
 
 
 class AzureClientTests(unittest.TestCase):
+    def test_command_plan_defaults_to_deterministic_workspace_commands(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(["prepare_workspace", "analyze_workspace", "read_artifact"], command_plan())
+
+    def test_command_plan_versions_gate_adds_toolchain_inspection_only(self) -> None:
+        env = {
+            "SQUAD_REAL_AGENT_PROOF": "true",
+            "SQUAD_REAL_AGENT_PROOF_LEVEL": "versions",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                ["prepare_workspace", "analyze_workspace", "read_artifact", "inspect_toolchain"],
+                command_plan(),
+            )
+
+    def test_command_plan_required_gate_fails_when_proof_is_disabled(self) -> None:
+        with patch.dict(os.environ, {"SQUAD_REAL_AGENT_PROOF_REQUIRED": "true"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "SQUAD_REAL_AGENT_PROOF=true"):
+                command_plan()
+
+    def test_command_plan_prompt_gate_requires_all_acks_and_token(self) -> None:
+        env = {
+            "SQUAD_REAL_AGENT_PROOF": "true",
+            "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
+            "SQUAD_COPILOT_EGRESS_ACK": "true",
+            "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "SQUAD_ACA_GITHUB_TOKEN"):
+                command_plan()
+
+    def test_command_plan_prompt_gate_adds_proof_when_enabled(self) -> None:
+        env = {
+            "SQUAD_REAL_AGENT_PROOF": "true",
+            "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
+            "SQUAD_COPILOT_EGRESS_ACK": "true",
+            "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
+            "SQUAD_ACA_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
+        }
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                [
+                    "prepare_workspace",
+                    "analyze_workspace",
+                    "read_artifact",
+                    "inspect_toolchain",
+                    "copilot_squad_proof",
+                ],
+                command_plan(),
+            )
+
     def test_config_from_env_requires_expected_values(self) -> None:
         env = {
             "AZURE_SUBSCRIPTION_ID": "sub",
@@ -267,6 +351,31 @@ class AzureClientTests(unittest.TestCase):
         self.assertIn(_redacted_resource_id(), str(redacted))
         self.assertIn("subscription_id=<redacted>", str(redacted))
         self.assertEqual(_redacted_resource_id(), redact_text(resource_id))
+
+    def test_redaction_covers_github_tokens_auth_headers_jwts_and_env_assignments(self) -> None:
+        jwt = ".".join(["a" * 12, "b" * 12, "c" * 12])
+        text = "\n".join(
+            [
+                "token=ghp_" + ("A" * 36),
+                "fgpat=github_pat_" + ("B" * 82),
+                "Authorization: Bearer " + ("C" * 32),
+                "Authorization: token " + ("D" * 32),
+                "Authorization: Basic " + ("E" * 32),
+                "SQUAD_ACA_GITHUB_TOKEN=github_pat_" + ("F" * 82),
+                "GH_TOKEN=gho_" + ("G" * 36),
+                "jwt=" + jwt,
+            ]
+        )
+
+        redacted = redact_text(text)
+
+        self.assertNotIn("ghp_", redacted)
+        self.assertNotIn("github_pat_", redacted)
+        self.assertNotIn("gho_", redacted)
+        self.assertNotIn(jwt, redacted)
+        self.assertIn("<REDACTED_GITHUB_TOKEN>", redacted)
+        self.assertIn("<REDACTED_AUTH_HEADER>", redacted)
+        self.assertIn("<REDACTED_JWT>", redacted)
 
     def test_opaque_id_never_emits_raw_ids_or_none(self) -> None:
         sandbox_log_id = opaque_id("sandbox-123", prefix="aca-sandbox")

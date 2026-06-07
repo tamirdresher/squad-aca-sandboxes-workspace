@@ -93,6 +93,13 @@ $env:ACA_SANDBOX_SUSPEND_AT_END = 'true'
 # Set this only after verifying default-deny egress was preconfigured outside this sample.
 $env:ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK = 'false'
 
+# Optional gated real Copilot/Squad proof. Defaults are safe/off.
+$env:SQUAD_REAL_AGENT_PROOF = 'false'
+$env:SQUAD_REAL_AGENT_PROOF_LEVEL = 'versions'
+$env:SQUAD_COPILOT_EGRESS_ACK = 'false'
+$env:SQUAD_COPILOT_CREDENTIALS_ACK = 'false'
+$env:SQUAD_REAL_AGENT_PROOF_REQUIRED = 'false'
+
 .\.venv\Scripts\python -m squad_aca_sandboxes.demo
 ```
 
@@ -110,6 +117,34 @@ $env:ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK = 'true'
 
 Do not set the acknowledgement for public-egress sandboxes. The sample fails closed when resuming or restoring without it.
 
+### Gated real Copilot/Squad proof
+
+The default workflow remains deterministic and does not invoke Copilot. The command catalog also contains two fixed proof commands:
+
+- `inspect_toolchain` — checks `copilot`, `gh`, `node`, `npm`, and `squad` versions/help without authentication.
+- `copilot_squad_proof` — runs a fixed nonce prompt through `squad status` plus `copilot -p` only when every proof gate is enabled.
+
+Proof levels:
+
+```powershell
+# Adds inspect_toolchain only. No token is needed.
+$env:SQUAD_REAL_AGENT_PROOF = 'true'
+$env:SQUAD_REAL_AGENT_PROOF_LEVEL = 'versions'
+
+# Adds inspect_toolchain and copilot_squad_proof.
+$env:SQUAD_REAL_AGENT_PROOF = 'true'
+$env:SQUAD_REAL_AGENT_PROOF_LEVEL = 'prompt'
+$env:SQUAD_COPILOT_EGRESS_ACK = 'true'
+$env:SQUAD_COPILOT_CREDENTIALS_ACK = 'true'
+$env:SQUAD_ACA_GITHUB_TOKEN = '<disposable-fine-grained-token>'
+```
+
+`SQUAD_ACA_GITHUB_TOKEN` is an optional local-only variable for a disposable fine-grained GitHub token used by gated ACA sandbox proof runs. Do not commit real values. Do not capture this value in logs, screenshots, run summaries, or snapshots. If GitHub CLI compatibility requires `GH_TOKEN`, map it transiently at process/sandbox launch only; do not store `GH_TOKEN` in `.env.example` or persistent config.
+
+Sandbox proof artifacts must not include token-bearing command lines, auth headers, JWTs, cookies, or environment snapshots. All such values must be redacted before sharing or committing.
+
+Custom ACA Sandbox image guidance for the live proof is in `docs/custom-sandbox-image.md`.
+
 ### Cleanup posture
 
 Azure mode defaults to:
@@ -124,8 +159,9 @@ For a create flow, explicitly set `ACA_SANDBOX_CREATE_IF_MISSING=true`, keep `AC
 
 - Commands are selected from a fixed allowlist in `src/squad_aca_sandboxes/command_catalog.py`.
 - There is no arbitrary model-controlled shell.
+- `copilot_squad_proof` uses a fixed prompt with a fresh nonce. The nonce is generated inside the sandbox command; the prompt is not user-controlled.
 - The fictional input payload is embedded in the deterministic command catalog.
-- Logs use opaque identifiers and redact Azure subscription/resource IDs from command output, published demo JSON, artifact text, screenshots captions, and validation summaries before publication.
+- Logs use opaque identifiers and redact Azure subscription/resource IDs, GitHub token formats, auth headers, token env assignments, and JWT-looking strings from command output, published demo JSON, artifact text, screenshots captions, and validation summaries before publication.
 - Azure authentication uses `DefaultAzureCredential`; no secrets are required in files.
 - The sample intentionally avoids provisioning resource groups, sandbox groups, RBAC assignments, or registries.
 
@@ -133,7 +169,7 @@ For a create flow, explicitly set `ACA_SANDBOX_CREATE_IF_MISSING=true`, keep `AC
 
 Do not publish local validation artifacts as-is. Before copying demo output into a blog post, README snippet, screenshot, issue, PR, or validation JSON:
 
-1. Redact subscription IDs, resource IDs, GUIDs, sandbox IDs, endpoint hostnames, and any tenant-specific names.
+1. Redact subscription IDs, resource IDs, GUIDs, sandbox IDs, endpoint hostnames, token-bearing command lines, auth headers, JWTs, cookies, environment snapshots, and any tenant-specific names.
 2. Prefer the demo's redacted JSON output over raw SDK logs.
 3. Re-check screenshots manually; screenshots can bypass stdout/stderr redaction.
 4. Do not include raw `.env` values, Azure resource IDs, or unredacted validation JSON in commits.
