@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from squad_aca_sandboxes.command_catalog import COMMANDS, get_command
+from squad_aca_sandboxes.redaction import redact_for_publication, redact_text
 from squad_aca_sandboxes.sandbox_client import AzureSandboxConfig, AzureSandboxWorkspace, LocalSandboxWorkspace
 from squad_aca_sandboxes.workflow import run_workflow
 
@@ -46,6 +47,7 @@ class AzureClientTests(unittest.TestCase):
         self.assertEqual("sub", config.subscription_id)
         self.assertEqual("sandbox-123", config.sandbox_id)
         self.assertFalse(config.create_if_missing)
+        self.assertTrue(config.suspend_at_end)
 
     def test_azure_existing_sandbox_exec_uses_sdk_and_allowlisted_shell(self) -> None:
         sdk_result = Mock(stdout="ok", stderr="", exit_code=0)
@@ -60,6 +62,7 @@ class AzureClientTests(unittest.TestCase):
             region="eastus2",
             sandbox_id="sbx",
             create_if_missing=False,
+            egress_preconfigured_ack=True,
         )
 
         workspace = AzureSandboxWorkspace(config, group_client=group_client)
@@ -84,6 +87,8 @@ class AzureClientTests(unittest.TestCase):
             sandbox_group="sbg",
             region="eastus2",
             snapshot_id="snapshot-abc",
+            create_if_missing=True,
+            egress_preconfigured_ack=True,
         )
 
         AzureSandboxWorkspace(config, group_client=group_client)
@@ -91,8 +96,58 @@ class AzureClientTests(unittest.TestCase):
         kwargs = group_client.begin_create_sandbox.call_args.kwargs
         self.assertEqual({"snapshot_id": "snapshot-abc"}, kwargs)
 
+    def test_azure_create_sandbox_wires_default_deny_egress(self) -> None:
+        class FakeEgressPolicy:
+            default_action = "Deny"
+
+        sandbox = Mock(id="sbx-created")
+        poller = Mock()
+        poller.result.return_value = sandbox
+        group_client = Mock()
+        group_client.begin_create_sandbox.return_value = poller
+        config = AzureSandboxConfig(
+            subscription_id="sub",
+            resource_group="rg",
+            sandbox_group="sbg",
+            region="eastus2",
+            create_if_missing=True,
+        )
+
+        with patch("squad_aca_sandboxes.sandbox_client._default_deny_egress_policy", return_value=FakeEgressPolicy()):
+            AzureSandboxWorkspace(config, group_client=group_client)
+
+        kwargs = group_client.begin_create_sandbox.call_args.kwargs
+        self.assertEqual("Deny", kwargs["egress_policy"].default_action)
+        self.assertEqual(600, kwargs["auto_suspend_seconds"])
+
+    def test_existing_sandbox_requires_preconfigured_egress_ack(self) -> None:
+        config = AzureSandboxConfig(
+            subscription_id="sub",
+            resource_group="rg",
+            sandbox_group="sbg",
+            region="eastus2",
+            sandbox_id="sbx",
+            create_if_missing=False,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Default-deny egress must be preconfigured"):
+            AzureSandboxWorkspace(config, group_client=Mock())
+
+    def test_redaction_covers_published_json_and_artifacts(self) -> None:
+        resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/sandboxGroups/sbg"
+        output = {
+            "artifact": f"published artifact mentions {resource_id}",
+            "logs": [f"subscription_id=00000000-0000-0000-0000-000000000000 {resource_id}"],
+            "screenshotCaption": "validation screenshot for 00000000-0000-0000-0000-000000000000",
+        }
+
+        redacted = redact_for_publication(output)
+
+        self.assertNotIn("00000000-0000-0000-0000-000000000000", str(redacted))
+        self.assertIn("/subscriptions/<redacted>", str(redacted))
+        self.assertIn("subscription_id=<redacted>", str(redacted))
+        self.assertEqual("/subscriptions/<redacted>", redact_text(resource_id))
+
 
 if __name__ == "__main__":
     unittest.main()
-
-

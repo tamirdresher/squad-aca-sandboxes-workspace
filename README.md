@@ -83,25 +83,60 @@ $env:ACA_SANDBOX_ID = '<existing-sandbox-id>'
 # Leave ACA_SANDBOX_ID empty when using this.
 $env:ACA_SANDBOX_SNAPSHOT_ID = '<snapshot-id>'
 
-# Optional state controls.
+# Optional state controls. Defaults are deliberately conservative.
 $env:ACA_SANDBOX_AUTO_SUSPEND_SECONDS = '600'
-$env:ACA_SANDBOX_CREATE_IF_MISSING = 'true'
+$env:ACA_SANDBOX_CREATE_IF_MISSING = 'false'
 $env:ACA_SANDBOX_CREATE_SNAPSHOT = 'false'
-$env:ACA_SANDBOX_SUSPEND_AT_END = 'false'
+$env:ACA_SANDBOX_SUSPEND_AT_END = 'true'
+
+# Required only when resuming an existing sandbox or restoring from a snapshot.
+# Set this only after verifying default-deny egress was preconfigured outside this sample.
+$env:ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK = 'false'
 
 .\.venv\Scripts\python -m squad_aca_sandboxes.demo
 ```
 
-If `ACA_SANDBOX_ID` is set, the sample resumes that sandbox and runs commands there. If it is not set and `ACA_SANDBOX_CREATE_IF_MISSING=true`, the sample creates a new sandbox with `disk='ubuntu'`, `cpu='1000m'`, `memory='2048Mi'`, and `auto_suspend_seconds` from the environment. If `ACA_SANDBOX_SNAPSHOT_ID` is set, the new sandbox is restored from that snapshot instead of using the public Ubuntu disk.
+If `ACA_SANDBOX_ID` is set, the sample resumes that sandbox and runs commands there. If it is not set and `ACA_SANDBOX_CREATE_IF_MISSING=true`, the sample creates a new sandbox with `disk='ubuntu'`, `cpu='1000m'`, `memory='2048Mi'`, `auto_suspend_seconds` from the environment, and an SDK `EgressPolicy(default_action='Deny')`. If `ACA_SANDBOX_SNAPSHOT_ID` is set, the new sandbox is restored from that snapshot instead of using the public Ubuntu disk.
+
+### Egress policy gate
+
+The sample enforces default-deny egress for newly created Azure sandboxes by passing `egress_policy=EgressPolicy(default_action='Deny')` to `begin_create_sandbox(...)`.
+
+ACA Sandbox snapshot restore replays captured state and the current SDK rejects `egress_policy` with `snapshot_id`. Existing sandboxes also cannot be retroactively proven default-deny from this sample. For those flows, preconfigure and verify default-deny egress on the sandbox group, sandbox, or source snapshot before running the demo, then set:
+
+```powershell
+$env:ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK = 'true'
+```
+
+Do not set the acknowledgement for public-egress sandboxes. The sample fails closed when resuming or restoring without it.
+
+### Cleanup posture
+
+Azure mode defaults to:
+
+- `ACA_SANDBOX_CREATE_IF_MISSING=false` — avoids accidentally creating cloud state.
+- `ACA_SANDBOX_SUSPEND_AT_END=true` — suspends the sandbox at the end when the SDK supports `begin_stop()` or `stop()`.
+- `ACA_SANDBOX_AUTO_SUSPEND_SECONDS=600` — service-side auto-suspend remains enabled for newly created sandboxes.
+
+For a create flow, explicitly set `ACA_SANDBOX_CREATE_IF_MISSING=true`, keep `ACA_SANDBOX_SUSPEND_AT_END=true`, and confirm the run ended with the sandbox suspended or manually stop/delete the sandbox after validation.
 
 ## Safety model
 
 - Commands are selected from a fixed allowlist in `src/squad_aca_sandboxes/command_catalog.py`.
 - There is no arbitrary model-controlled shell.
 - The fictional input payload is embedded in the deterministic command catalog.
-- Logs use opaque identifiers and redact Azure subscription/resource IDs from command output.
+- Logs use opaque identifiers and redact Azure subscription/resource IDs from command output, published demo JSON, artifact text, screenshots captions, and validation summaries before publication.
 - Azure authentication uses `DefaultAzureCredential`; no secrets are required in files.
 - The sample intentionally avoids provisioning resource groups, sandbox groups, RBAC assignments, or registries.
+
+## Publishing and validation artifact rules
+
+Do not publish local validation artifacts as-is. Before copying demo output into a blog post, README snippet, screenshot, issue, PR, or validation JSON:
+
+1. Redact subscription IDs, resource IDs, GUIDs, sandbox IDs, endpoint hostnames, and any tenant-specific names.
+2. Prefer the demo's redacted JSON output over raw SDK logs.
+3. Re-check screenshots manually; screenshots can bypass stdout/stderr redaction.
+4. Do not include raw `.env` values, Azure resource IDs, or unredacted validation JSON in commits.
 
 ## Project layout
 

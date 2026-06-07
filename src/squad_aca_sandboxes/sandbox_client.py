@@ -76,10 +76,11 @@ class AzureSandboxConfig:
     region: str
     sandbox_id: str | None = None
     snapshot_id: str | None = None
-    create_if_missing: bool = True
+    create_if_missing: bool = False
     auto_suspend_seconds: int = 600
     create_snapshot: bool = False
-    suspend_at_end: bool = False
+    suspend_at_end: bool = True
+    egress_preconfigured_ack: bool = False
 
     @classmethod
     def from_env(cls) -> "AzureSandboxConfig":
@@ -97,10 +98,11 @@ class AzureSandboxConfig:
             region=os.environ["AZURE_REGION"],
             sandbox_id=os.getenv("ACA_SANDBOX_ID") or None,
             snapshot_id=os.getenv("ACA_SANDBOX_SNAPSHOT_ID") or None,
-            create_if_missing=_env_bool("ACA_SANDBOX_CREATE_IF_MISSING", True),
+            create_if_missing=_env_bool("ACA_SANDBOX_CREATE_IF_MISSING", False),
             auto_suspend_seconds=int(os.getenv("ACA_SANDBOX_AUTO_SUSPEND_SECONDS", "600")),
             create_snapshot=_env_bool("ACA_SANDBOX_CREATE_SNAPSHOT", False),
-            suspend_at_end=_env_bool("ACA_SANDBOX_SUSPEND_AT_END", False),
+            suspend_at_end=_env_bool("ACA_SANDBOX_SUSPEND_AT_END", True),
+            egress_preconfigured_ack=_env_bool("ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK", False),
         )
 
 
@@ -140,14 +142,16 @@ class AzureSandboxWorkspace:
 
     def _resolve_sandbox(self) -> object:
         if self.config.sandbox_id:
+            self._require_preconfigured_egress("resuming an existing sandbox")
             sandbox = self._group_client.get_sandbox_client(self.config.sandbox_id)
             _resume_if_supported(sandbox)
             return sandbox
         if not self.config.create_if_missing:
             raise RuntimeError("ACA_SANDBOX_ID is required when ACA_SANDBOX_CREATE_IF_MISSING=false")
         if self.config.snapshot_id:
+            self._require_preconfigured_egress("restoring from a snapshot")
             # The ACA Sandboxes SDK restores snapshot state as-is and rejects labels,
-            # env, volumes, ports, and lifecycle options with snapshot_id.
+            # env, volumes, ports, egress policy, and lifecycle options with snapshot_id.
             return self._group_client.begin_create_sandbox(snapshot_id=self.config.snapshot_id).result()
         return self._group_client.begin_create_sandbox(
             disk="ubuntu",
@@ -155,7 +159,15 @@ class AzureSandboxWorkspace:
             memory="2048Mi",
             auto_suspend_seconds=self.config.auto_suspend_seconds,
             labels={"sample": "squad-part3", "data": "fictional"},
+            egress_policy=_default_deny_egress_policy(),
         ).result()
+
+    def _require_preconfigured_egress(self, action: str) -> None:
+        if not self.config.egress_preconfigured_ack:
+            raise RuntimeError(
+                "Default-deny egress must be preconfigured on the ACA sandbox group/sandbox before "
+                f"{action}. Set ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK=true only after verifying that posture."
+            )
 
     def exec_command(self, command_id: str) -> ExecResult:
         command = get_command(command_id)
@@ -186,6 +198,16 @@ def _resume_if_supported(sandbox: object) -> None:
         sandbox.resume()
 
 
+def _default_deny_egress_policy() -> object:
+    try:
+        from azure.containerapps.sandbox import EgressPolicy
+    except ImportError as exc:
+        raise RuntimeError(
+            "Azure mode requires optional dependencies. Run: python -m pip install -e .[azure]"
+        ) from exc
+    return EgressPolicy(default_action="Deny")
+
+
 def build_workspace(mode: str, workspace_id: str) -> SandboxWorkspace:
     if mode == "local":
         return LocalSandboxWorkspace(workspace_id)
@@ -196,4 +218,3 @@ def build_workspace(mode: str, workspace_id: str) -> SandboxWorkspace:
 
 def command_plan() -> list[str]:
     return list(COMMANDS.keys())
-

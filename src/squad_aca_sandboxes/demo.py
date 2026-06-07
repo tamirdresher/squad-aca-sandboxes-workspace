@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import os
 
+from .redaction import redact_for_publication
 from .workflow import run_workflow
 
 
 def main() -> None:
     mode = os.getenv("SQUAD_SANDBOX_MODE", "local").strip().lower()
     state = run_workflow(mode=mode)
-    print(json.dumps({
+    output = {
         "mode": state.mode,
         "workspaceId": state.workspace_id,
         "sandbox": state.sandbox_log_id,
@@ -20,7 +21,8 @@ def main() -> None:
         "snapshot": state.snapshot_log_id,
         "review": state.squad_review,
         "artifact": state.artifact,
-    }, indent=2))
+    }
+    print(json.dumps(redact_for_publication(output), indent=2))
 
 
 if __name__ == "__main__":
