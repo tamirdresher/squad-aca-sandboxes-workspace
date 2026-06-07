@@ -128,6 +128,7 @@ def _build_copilot_squad_proof_shell() -> str:
         import shutil
         import subprocess
         import sys
+        import tempfile
 
         def enabled(name: str) -> bool:
             return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
@@ -141,6 +142,11 @@ def _build_copilot_squad_proof_shell() -> str:
         if not enabled("SQUAD_COPILOT_CREDENTIALS_ACK"):
             sys.exit("SQUAD_COPILOT_CREDENTIALS_ACK must be true for copilot_squad_proof")
 
+        sys.exit(
+            "Prompt-level proof is not enabled yet: delete-after-run lifecycle controls "
+            "and egress allowlist enforcement/verification are required first"
+        )
+
         token = os.getenv("COPILOT_GITHUB_TOKEN", "")
         if not token:
             sys.exit("COPILOT_GITHUB_TOKEN is required for copilot_squad_proof")
@@ -148,45 +154,66 @@ def _build_copilot_squad_proof_shell() -> str:
             if shutil.which(executable) is None:
                 sys.exit(executable + " is required for copilot_squad_proof")
 
-        nonce = secrets.token_hex(12)
-        prompt = (
-            "Return exactly this line and nothing else: "
-            f"SQUAD_ACA_PROOF_NONCE={nonce}"
-        )
+        disposable_root = tempfile.mkdtemp(prefix="squad-aca-proof-")
+        try:
+            child_env = {
+                "PATH": os.getenv("PATH", ""),
+                "LANG": os.getenv("LANG", "C.UTF-8"),
+                "LC_ALL": os.getenv("LC_ALL", os.getenv("LANG", "C.UTF-8")),
+                "COPILOT_GITHUB_TOKEN": token,
+                "HOME": os.path.join(disposable_root, "home"),
+                "XDG_CACHE_HOME": os.path.join(disposable_root, "xdg-cache"),
+                "XDG_CONFIG_HOME": os.path.join(disposable_root, "xdg-config"),
+                "XDG_DATA_HOME": os.path.join(disposable_root, "xdg-data"),
+                "HISTFILE": "/dev/null",
+                "SHELL_HISTORY": "/dev/null",
+            }
+            for path_name in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                os.makedirs(child_env[path_name], exist_ok=True)
 
-        squad_status = subprocess.run(
-            ("squad", "status"),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        print("squad_status_exit=" + str(squad_status.returncode))
+            nonce = secrets.token_hex(12)
+            prompt = (
+                "Return exactly this line and nothing else: "
+                f"SQUAD_ACA_PROOF_NONCE={nonce}"
+            )
 
-        copilot_result = subprocess.run(
-            (
-                "copilot",
-                "-p",
-                prompt,
-                "--silent",
-                "--no-color",
-                "--no-custom-instructions",
-                "--disable-builtin-mcps",
-                "--disallow-temp-dir",
-            ),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        print("copilot_exit=" + str(copilot_result.returncode))
-        print(copilot_result.stdout.strip())
-        if copilot_result.stderr.strip():
-            print(copilot_result.stderr.strip(), file=sys.stderr)
-        if copilot_result.returncode != 0:
-            sys.exit(copilot_result.returncode)
-        if nonce not in copilot_result.stdout:
-            sys.exit("Copilot proof response did not include the expected fresh nonce")
+            squad_status = subprocess.run(
+                ("squad", "status"),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=child_env,
+            )
+            print("squad_status_exit=" + str(squad_status.returncode))
+
+            copilot_result = subprocess.run(
+                (
+                    "copilot",
+                    "-p",
+                    prompt,
+                    "--silent",
+                    "--no-color",
+                    "--no-custom-instructions",
+                    "--disable-builtin-mcps",
+                    "--disallow-temp-dir",
+                ),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=child_env,
+            )
+            print("copilot_exit=" + str(copilot_result.returncode))
+            print(copilot_result.stdout.strip())
+            if copilot_result.stderr.strip():
+                print(copilot_result.stderr.strip(), file=sys.stderr)
+            if copilot_result.returncode != 0:
+                sys.exit(copilot_result.returncode)
+            if nonce not in copilot_result.stdout:
+                sys.exit("Copilot proof response did not include the expected fresh nonce")
+        finally:
+            shutil.rmtree(disposable_root, ignore_errors=True)
         """
     )
 

@@ -119,8 +119,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("SQUAD_COPILOT_CREDENTIALS_ACK", shell)
         self.assertIn("COPILOT_GITHUB_TOKEN", shell)
         self.assertIn("SQUAD_ACA_PROOF_NONCE=", shell)
+        self.assertIn("Prompt-level proof is not enabled yet", shell)
         self.assertIn('"copilot"', shell)
         self.assertIn('"-p"', shell)
+        self.assertIn("HOME", shell)
+        self.assertIn("XDG_CACHE_HOME", shell)
+        self.assertIn("XDG_CONFIG_HOME", shell)
+        self.assertIn("XDG_DATA_HOME", shell)
+        self.assertIn("HISTFILE", shell)
+        self.assertIn("/dev/null", shell)
+        self.assertIn("shutil.rmtree", shell)
+        self.assertNotIn("os.environ.copy", shell)
         self.assertNotIn("input(", shell)
         _assert_no_forbidden_token_gate_references(self, shell)
 
@@ -181,25 +190,77 @@ class AzureClientTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "COPILOT_GITHUB_TOKEN"):
                 command_plan()
 
-    def test_command_plan_prompt_gate_adds_proof_when_enabled(self) -> None:
+    def test_command_plan_prompt_gate_fails_closed_until_lifecycle_and_egress_are_enforced(self) -> None:
         env = {
             "SQUAD_REAL_AGENT_PROOF": "true",
             "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
             "SQUAD_COPILOT_EGRESS_ACK": "true",
             "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
             "COPILOT_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
+            "ACA_SANDBOX_CREATE_IF_MISSING": "true",
+            "ACA_SANDBOX_SUSPEND_AT_END": "false",
         }
         with patch.dict(os.environ, env, clear=True):
-            self.assertEqual(
-                [
-                    "prepare_workspace",
-                    "analyze_workspace",
-                    "read_artifact",
-                    "inspect_toolchain",
-                    "copilot_squad_proof",
-                ],
-                command_plan(),
-            )
+            with self.assertRaisesRegex(RuntimeError, "not enabled yet"):
+                command_plan()
+
+    def test_command_plan_prompt_gate_rejects_resume_restore_snapshot_and_suspend_paths(self) -> None:
+        base_env = {
+            "SQUAD_REAL_AGENT_PROOF": "true",
+            "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
+            "SQUAD_COPILOT_EGRESS_ACK": "true",
+            "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
+            "COPILOT_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
+        }
+        cases = (
+            ({"ACA_SANDBOX_ID": "existing"}, "ACA_SANDBOX_ID"),
+            ({"ACA_SANDBOX_SNAPSHOT_ID": "snapshot"}, "ACA_SANDBOX_SNAPSHOT_ID"),
+            ({"ACA_SANDBOX_CREATE_SNAPSHOT": "true"}, "ACA_SANDBOX_CREATE_SNAPSHOT"),
+            (
+                {"ACA_SANDBOX_CREATE_IF_MISSING": "true", "ACA_SANDBOX_SUSPEND_AT_END": "true"},
+                "suspend/stop",
+            ),
+        )
+
+        for overrides, expected in cases:
+            with self.subTest(expected=expected):
+                env = {**base_env, **overrides}
+                with patch.dict(os.environ, env, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        command_plan()
+
+    def test_command_plan_prompt_gate_requires_fresh_sandbox_creation_and_rejects_legacy_tokens(self) -> None:
+        base_env = {
+            "SQUAD_REAL_AGENT_PROOF": "true",
+            "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
+            "SQUAD_COPILOT_EGRESS_ACK": "true",
+            "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
+            "COPILOT_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
+            "ACA_SANDBOX_SUSPEND_AT_END": "false",
+        }
+
+        with patch.dict(os.environ, base_env, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "ACA_SANDBOX_CREATE_IF_MISSING=true"):
+                command_plan()
+
+        with patch.dict(os.environ, {**base_env, "GH" + "_TOKEN": "legacy"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "COPILOT_GITHUB_TOKEN only"):
+                command_plan()
+
+    def test_run_workflow_checks_prompt_gate_before_building_sandbox(self) -> None:
+        env = {
+            "SQUAD_REAL_AGENT_PROOF": "true",
+            "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
+            "SQUAD_COPILOT_EGRESS_ACK": "true",
+            "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
+            "COPILOT_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
+            "ACA_SANDBOX_ID": "must-not-resume",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with patch("squad_aca_sandboxes.workflow.build_workspace") as build_workspace_mock:
+                with self.assertRaisesRegex(RuntimeError, "ACA_SANDBOX_ID"):
+                    run_workflow(mode="azure", workspace_id="blocked-prompt-proof")
+        build_workspace_mock.assert_not_called()
 
     def test_config_from_env_requires_expected_values(self) -> None:
         env = {

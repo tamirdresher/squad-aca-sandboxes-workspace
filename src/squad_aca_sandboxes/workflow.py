@@ -29,10 +29,11 @@ def run_workflow(*, mode: str = "local", workspace_id: str | None = None, worksp
         mode=mode,
     )
 
+    plan = command_plan()
     sandbox = workspace or build_workspace(mode, state.workspace_id)
     state.sandbox_log_id = sandbox.log_id
 
-    for command_id in command_plan():
+    for command_id in plan:
         result = sandbox.exec_command(command_id)
         state.command_results.append(result)
         if result.exit_code != 0:

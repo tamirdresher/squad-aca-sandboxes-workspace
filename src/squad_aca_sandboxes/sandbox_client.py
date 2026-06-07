@@ -131,12 +131,32 @@ def _require_real_agent_proof_gate() -> None:
         raise RuntimeError("SQUAD_COPILOT_CREDENTIALS_ACK=true is required for prompt-level proof")
     if not os.getenv("COPILOT_GITHUB_TOKEN"):
         raise RuntimeError("COPILOT_GITHUB_TOKEN is required for prompt-level proof")
+    for forbidden in ("GH" + "_TOKEN", "GITHUB" + "_TOKEN"):
+        if os.getenv(forbidden):
+            raise RuntimeError(f"{forbidden} must not be set for prompt-level proof; use COPILOT_GITHUB_TOKEN only")
+    if os.getenv("ACA_SANDBOX_ID"):
+        raise RuntimeError("Prompt-level proof requires a fresh proof-only sandbox; ACA_SANDBOX_ID is not allowed")
+    if os.getenv("ACA_SANDBOX_SNAPSHOT_ID"):
+        raise RuntimeError("Prompt-level proof cannot restore token-bearing state; ACA_SANDBOX_SNAPSHOT_ID is not allowed")
+    if _env_bool("ACA_SANDBOX_CREATE_SNAPSHOT", False):
+        raise RuntimeError("Prompt-level proof cannot create snapshots; ACA_SANDBOX_CREATE_SNAPSHOT=true is not allowed")
+    if not _env_bool("ACA_SANDBOX_CREATE_IF_MISSING", False):
+        raise RuntimeError("Prompt-level proof requires ACA_SANDBOX_CREATE_IF_MISSING=true for a fresh proof-only sandbox")
+    if _env_bool("ACA_SANDBOX_SUSPEND_AT_END", True):
+        raise RuntimeError("Prompt-level proof cannot suspend/stop token-bearing state; delete-after-run is required instead")
+    raise RuntimeError(
+        "Prompt-level proof is not enabled yet: this sample does not guarantee SDK delete-after-run "
+        "lifecycle controls or enforce and verify an egress allowlist. Use "
+        "SQUAD_REAL_AGENT_PROOF_LEVEL=versions until those controls are implemented."
+    )
 
 
 class AzureSandboxWorkspace:
     """Thin adapter over the real azure-containerapps-sandbox SDK."""
 
     def __init__(self, config: AzureSandboxConfig, *, group_client: object | None = None) -> None:
+        if _env_bool("SQUAD_REAL_AGENT_PROOF", False) and _real_agent_proof_level() == "prompt":
+            _require_real_agent_proof_gate()
         self.config = config
         self._group_client = group_client or self._build_group_client(config)
         self._sandbox = self._resolve_sandbox()

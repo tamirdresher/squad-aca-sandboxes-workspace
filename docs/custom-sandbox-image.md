@@ -1,6 +1,6 @@
 # ACA Sandbox custom image notes
 
-These notes are for the gated real Copilot/Squad-in-sandbox proof. Keep the proof private and do not place credentials, Azure resource IDs, `.env` values, or token-bearing command lines in the image, logs, screenshots, summaries, or snapshots.
+These notes are for a future gated real Copilot/Squad-in-sandbox proof. Authenticated prompt proof is currently fail-closed until fresh-sandbox delete-after-run lifecycle controls and egress allowlist enforcement/verification are implemented. Keep the proof private and do not place credentials, Azure resource IDs, `.env` values, or token-bearing command lines in the image, logs, screenshots, summaries, or snapshots.
 
 ## Approved baseline
 
@@ -74,5 +74,6 @@ Then use the resulting digest-pinned reference when registering/importing the AC
 - Disk images are scoped to the sandbox group.
 - Private registry pull and managed identity image pull may require preview feature flags.
 - Keep egress default-deny.
+- Do not enable authenticated prompt proof until egress is default-deny with an explicit Copilot/GitHub allowlist that this sample can enforce and verify.
 - Snapshot restore inherits resource tier, environment, entrypoint, and command from the snapshot.
 - Current sample notes that snapshot restore rejects labels/env/volumes/ports/egress policy with `snapshot_id`; keep the preconfigured-egress acknowledgement gate.

@@ -11,7 +11,7 @@ intake
   -> create/resume sandbox workspace
   -> run allowlisted deterministic workspace commands inside the sandbox
   -> capture review artifact
-  -> optionally snapshot or suspend the stateful workspace when supported/configured
+  -> optionally snapshot or suspend non-authenticated stateful workspace when supported/configured
   -> Squad review
   -> result
 ```
@@ -22,8 +22,8 @@ Azure mode calls the official Python package `azure-containerapps-sandbox`:
 - `get_sandbox_client(...).resume()` for existing workspaces
 - `begin_create_sandbox(...).result()` for new workspaces
 - `sandbox.exec(...)` for deterministic commands
-- `begin_create_snapshot(...).result()` when `ACA_SANDBOX_CREATE_SNAPSHOT=true`
-- `begin_stop().result()` when `ACA_SANDBOX_SUSPEND_AT_END=true`
+- `begin_create_snapshot(...).result()` when `ACA_SANDBOX_CREATE_SNAPSHOT=true` for non-authenticated runs
+- `begin_stop().result()` when `ACA_SANDBOX_SUSPEND_AT_END=true` for non-authenticated runs
 
 Local mode simulates the same control-plane flow in-process so the sample is runnable without Azure.
 
@@ -122,7 +122,9 @@ Do not set the acknowledgement for public-egress sandboxes. The sample fails clo
 The default workflow remains deterministic and does not invoke Copilot. The command catalog also contains two fixed proof commands:
 
 - `inspect_toolchain` — checks `copilot`, `gh`, `node`, `npm`, and `squad` versions/help without authentication.
-- `copilot_squad_proof` — runs a fixed nonce prompt through `squad status` plus `copilot -p` only when every proof gate is enabled.
+- `copilot_squad_proof` — builds a fixed nonce prompt through `squad status` plus `copilot -p`, but is currently fail-closed.
+
+Authenticated prompt proof is disabled in this sample until both lifecycle controls and an egress allowlist are enforced and verified. Specifically, prompt proof must not be enabled until the run can create a fresh proof-only sandbox, reject resume/restore/snapshot/suspend paths, delete the sandbox in `finally` after success or failure, and prove default-deny plus the required Copilot/GitHub egress allowlist rather than accepting a manual acknowledgement. Until then, leave `SQUAD_REAL_AGENT_PROOF_LEVEL=versions`.
 
 Proof levels:
 
@@ -131,7 +133,8 @@ Proof levels:
 $env:SQUAD_REAL_AGENT_PROOF = 'true'
 $env:SQUAD_REAL_AGENT_PROOF_LEVEL = 'versions'
 
-# Adds inspect_toolchain and copilot_squad_proof.
+# Prompt-level proof is intentionally blocked until lifecycle deletion and
+# egress allowlist enforcement/verification are implemented.
 $env:SQUAD_REAL_AGENT_PROOF = 'true'
 $env:SQUAD_REAL_AGENT_PROOF_LEVEL = 'prompt'
 $env:SQUAD_COPILOT_EGRESS_ACK = 'true'
@@ -139,7 +142,7 @@ $env:SQUAD_COPILOT_CREDENTIALS_ACK = 'true'
 $env:COPILOT_GITHUB_TOKEN = '<disposable-fine-grained-token>'
 ```
 
-`COPILOT_GITHUB_TOKEN` is an optional in-sandbox variable for a disposable fine-grained GitHub token used by gated ACA sandbox proof runs. Do not commit real values. Do not capture this value in logs, screenshots, run summaries, or snapshots.
+`COPILOT_GITHUB_TOKEN` is the only token name permitted for future authenticated prompt proof runs. Do not use `GH_TOKEN` or `GITHUB_TOKEN`. Do not commit real values. Do not capture this value in logs, screenshots, run summaries, or snapshots. The proof shell uses disposable `HOME`/`XDG_*` paths, disables shell history with `HISTFILE=/dev/null`, removes legacy GitHub token variables from child process environments, and cleans up the disposable directory before exit.
 
 Sandbox proof artifacts must not include token-bearing command lines, auth headers, JWTs, cookies, or environment snapshots. All such values must be redacted before sharing or committing.
 
@@ -154,6 +157,8 @@ Azure mode defaults to:
 - `ACA_SANDBOX_AUTO_SUSPEND_SECONDS=600` — service-side auto-suspend remains enabled for newly created sandboxes.
 
 For a create flow, explicitly set `ACA_SANDBOX_CREATE_IF_MISSING=true`, keep `ACA_SANDBOX_SUSPEND_AT_END=true`, and confirm the run ended with the sandbox suspended or manually stop/delete the sandbox after validation.
+
+Do not run authenticated prompt proof with suspend/stop-at-end. Token-bearing proof runs must delete the fresh proof-only sandbox in a `finally` path after completion or failure. Because this sample does not yet guarantee SDK delete-after-run or egress allowlist verification, prompt-level proof fails closed and only the unauthenticated `versions`/toolchain proof is enabled.
 
 ## Safety model
 
