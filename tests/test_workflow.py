@@ -1,13 +1,27 @@
 from __future__ import annotations
 
 import os
+import re
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from squad_aca_sandboxes.command_catalog import COMMANDS, get_command
+from squad_aca_sandboxes.command_catalog import (
+    COMMANDS,
+    _build_analyze_workspace_shell,
+    _build_prepare_workspace_shell,
+    get_command,
+)
 from squad_aca_sandboxes.redaction import redact_for_publication, redact_text
 from squad_aca_sandboxes.sandbox_client import AzureSandboxConfig, AzureSandboxWorkspace, LocalSandboxWorkspace
 from squad_aca_sandboxes.workflow import run_workflow
+
+
+def _python_payloads(shell: str) -> list[str]:
+    return re.findall(r"python3 - <<'PY'\n(.*?)\nPY", shell, flags=re.DOTALL)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -30,6 +44,39 @@ class WorkflowTests(unittest.TestCase):
             command = get_command(command_id)
             self.assertNotIn("{user", command.shell)
             self.assertNotIn("$(", command.shell)
+
+    def test_embedded_python_payloads_compile(self) -> None:
+        compiled_payloads = 0
+        for command_id, command in COMMANDS.items():
+            for payload in _python_payloads(command.shell):
+                compile(payload, f"<sandbox-command:{command_id}>", "exec")
+                compiled_payloads += 1
+
+        self.assertEqual(2, compiled_payloads)
+
+    def test_embedded_python_payloads_run_in_local_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as workspace_dir:
+            workspace = Path(workspace_dir)
+            shells = [
+                _build_prepare_workspace_shell(str(workspace)),
+                _build_analyze_workspace_shell(str(workspace)),
+            ]
+
+            for shell in shells:
+                payloads = _python_payloads(shell)
+                self.assertEqual(1, len(payloads))
+                result = subprocess.run(
+                    [sys.executable, "-c", payloads[0]],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual("", result.stderr)
+                self.assertEqual(0, result.returncode)
+
+            artifact = (workspace / "artifacts" / "review.md").read_text(encoding="utf-8")
+            self.assertIn("Deterministic risk score: 11", artifact)
+            self.assertIn("Medium signals: failedSyncs, operatorEscalations", artifact)
 
 
 class AzureClientTests(unittest.TestCase):
@@ -71,7 +118,8 @@ class AzureClientTests(unittest.TestCase):
         group_client.get_sandbox_client.assert_called_once_with("sbx")
         sandbox.resume.assert_called_once()
         called_shell = sandbox.exec.call_args.args[0]
-        self.assertIn("mkdir -p /workspace/squad-part3-northwind/artifacts", called_shell)
+        self.assertIn("python3 - <<'PY'", called_shell)
+        self.assertIn("workspace = Path('/workspace/squad-part3-northwind')", called_shell)
         self.assertEqual("prepare_workspace", result.command_id)
         self.assertEqual(0, result.exit_code)
 
