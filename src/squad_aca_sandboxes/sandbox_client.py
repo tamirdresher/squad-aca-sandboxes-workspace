@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Protocol
+
+from .command_catalog import ARTIFACT_PATH, COMMANDS, get_command
+from .models import ExecResult
+from .redaction import opaque_id, redact_text
+
+
+class SandboxWorkspace(Protocol):
+    log_id: str
+
+    def exec_command(self, command_id: str) -> ExecResult:
+        ...
+
+    def capture_snapshot(self) -> str | None:
+        ...
+
+    def suspend(self) -> None:
+        ...
+
+
+class LocalSandboxWorkspace:
+    """In-process deterministic simulation for local demos and tests."""
+
+    def __init__(self, workspace_id: str) -> None:
+        self.workspace_id = workspace_id
+        self.log_id = opaque_id(workspace_id, prefix="local-workspace")
+        self._files: dict[str, str] = {}
+        self._prepared = False
+
+    def exec_command(self, command_id: str) -> ExecResult:
+        get_command(command_id)
+        if command_id == "prepare_workspace":
+            self._prepared = True
+            self._files["signals"] = "northwind-demo-042"
+            return ExecResult(command_id, "prepared local workspace\n", "", 0)
+        if command_id == "analyze_workspace":
+            if not self._prepared:
+                return ExecResult(command_id, "", "workspace not prepared", 2)
+            self._files[ARTIFACT_PATH] = LOCAL_ARTIFACT
+            return ExecResult(command_id, f"wrote {ARTIFACT_PATH}\n", "", 0)
+        if command_id == "read_artifact":
+            artifact = self._files.get(ARTIFACT_PATH)
+            if artifact is None:
+                return ExecResult(command_id, "", "artifact missing", 3)
+            return ExecResult(command_id, artifact, "", 0)
+        raise AssertionError("get_command should reject unsupported commands")
+
+    def capture_snapshot(self) -> str | None:
+        return opaque_id(f"local-snapshot-{self.workspace_id}", prefix="snapshot")
+
+    def suspend(self) -> None:
+        return None
+
+
+LOCAL_ARTIFACT = """# Squad Sandbox Review Artifact
+
+Case: northwind-demo-042
+Product: Northwind Field Copilot
+Region: public-demo-region
+Deterministic risk score: 11
+Medium signals: failedSyncs, operatorEscalations
+
+Recommendation: schedule a controlled sync retry and inspect stale device inventory.
+"""
+
+
+@dataclass(frozen=True)
+class AzureSandboxConfig:
+    subscription_id: str
+    resource_group: str
+    sandbox_group: str
+    region: str
+    sandbox_id: str | None = None
+    snapshot_id: str | None = None
+    create_if_missing: bool = True
+    auto_suspend_seconds: int = 600
+    create_snapshot: bool = False
+    suspend_at_end: bool = False
+
+    @classmethod
+    def from_env(cls) -> "AzureSandboxConfig":
+        missing = [
+            name
+            for name in ("AZURE_SUBSCRIPTION_ID", "AZURE_RESOURCE_GROUP", "AZURE_SANDBOX_GROUP", "AZURE_REGION")
+            if not os.getenv(name)
+        ]
+        if missing:
+            raise RuntimeError(f"Missing Azure configuration: {', '.join(missing)}")
+        return cls(
+            subscription_id=os.environ["AZURE_SUBSCRIPTION_ID"],
+            resource_group=os.environ["AZURE_RESOURCE_GROUP"],
+            sandbox_group=os.environ["AZURE_SANDBOX_GROUP"],
+            region=os.environ["AZURE_REGION"],
+            sandbox_id=os.getenv("ACA_SANDBOX_ID") or None,
+            snapshot_id=os.getenv("ACA_SANDBOX_SNAPSHOT_ID") or None,
+            create_if_missing=_env_bool("ACA_SANDBOX_CREATE_IF_MISSING", True),
+            auto_suspend_seconds=int(os.getenv("ACA_SANDBOX_AUTO_SUSPEND_SECONDS", "600")),
+            create_snapshot=_env_bool("ACA_SANDBOX_CREATE_SNAPSHOT", False),
+            suspend_at_end=_env_bool("ACA_SANDBOX_SUSPEND_AT_END", False),
+        )
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+class AzureSandboxWorkspace:
+    """Thin adapter over the real azure-containerapps-sandbox SDK."""
+
+    def __init__(self, config: AzureSandboxConfig, *, group_client: object | None = None) -> None:
+        self.config = config
+        self._group_client = group_client or self._build_group_client(config)
+        self._sandbox = self._resolve_sandbox()
+        sandbox_id = getattr(self._sandbox, "id", config.sandbox_id)
+        self.log_id = opaque_id(str(sandbox_id), prefix="aca-sandbox")
+
+    @staticmethod
+    def _build_group_client(config: AzureSandboxConfig) -> object:
+        try:
+            from azure.containerapps.sandbox import SandboxGroupClient, endpoint_for_region
+            from azure.identity import DefaultAzureCredential
+        except ImportError as exc:
+            raise RuntimeError(
+                "Azure mode requires optional dependencies. Run: python -m pip install -e .[azure]"
+            ) from exc
+        return SandboxGroupClient(
+            endpoint_for_region(config.region),
+            DefaultAzureCredential(),
+            subscription_id=config.subscription_id,
+            resource_group=config.resource_group,
+            sandbox_group=config.sandbox_group,
+        )
+
+    def _resolve_sandbox(self) -> object:
+        if self.config.sandbox_id:
+            sandbox = self._group_client.get_sandbox_client(self.config.sandbox_id)
+            _resume_if_supported(sandbox)
+            return sandbox
+        if not self.config.create_if_missing:
+            raise RuntimeError("ACA_SANDBOX_ID is required when ACA_SANDBOX_CREATE_IF_MISSING=false")
+        if self.config.snapshot_id:
+            # The ACA Sandboxes SDK restores snapshot state as-is and rejects labels,
+            # env, volumes, ports, and lifecycle options with snapshot_id.
+            return self._group_client.begin_create_sandbox(snapshot_id=self.config.snapshot_id).result()
+        return self._group_client.begin_create_sandbox(
+            disk="ubuntu",
+            cpu="1000m",
+            memory="2048Mi",
+            auto_suspend_seconds=self.config.auto_suspend_seconds,
+            labels={"sample": "squad-part3", "data": "fictional"},
+        ).result()
+
+    def exec_command(self, command_id: str) -> ExecResult:
+        command = get_command(command_id)
+        result = self._sandbox.exec(command.shell, working_directory="/")
+        return ExecResult(
+            command_id=command_id,
+            stdout=redact_text(getattr(result, "stdout", "")),
+            stderr=redact_text(getattr(result, "stderr", "")),
+            exit_code=int(getattr(result, "exit_code", 0)),
+        )
+
+    def capture_snapshot(self) -> str | None:
+        if not self.config.create_snapshot:
+            return None
+        snapshot = self._sandbox.begin_create_snapshot(name="squad-part3-workspace").result()
+        return opaque_id(str(getattr(snapshot, "id", None)), prefix="snapshot")
+
+    def suspend(self) -> None:
+        if self.config.suspend_at_end:
+            if hasattr(self._sandbox, "begin_stop"):
+                self._sandbox.begin_stop().result()
+            elif hasattr(self._sandbox, "stop"):
+                self._sandbox.stop()
+
+
+def _resume_if_supported(sandbox: object) -> None:
+    if hasattr(sandbox, "resume"):
+        sandbox.resume()
+
+
+def build_workspace(mode: str, workspace_id: str) -> SandboxWorkspace:
+    if mode == "local":
+        return LocalSandboxWorkspace(workspace_id)
+    if mode == "azure":
+        return AzureSandboxWorkspace(AzureSandboxConfig.from_env())
+    raise ValueError("SQUAD_SANDBOX_MODE must be 'local' or 'azure'")
+
+
+def command_plan() -> list[str]:
+    return list(COMMANDS.keys())
+

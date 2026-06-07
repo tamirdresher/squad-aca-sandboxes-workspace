@@ -1,0 +1,21 @@
+[project]
+name = "squad-aca-sandboxes-workspace"
+version = "0.1.0"
+description = "Private Part 3 sample: Squad-style control plane using Azure Container Apps Sandboxes as persistent isolated workspaces."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Tamir Dresher" }]
+dependencies = []
+
+[project.optional-dependencies]
+azure = [
+  "azure-containerapps-sandbox>=0.1.0b1",
+  "azure-identity>=1.16.0,<1.26.0"
+]
+
+[project.scripts]
+squad-aca-sandboxes-demo = "squad_aca_sandboxes.demo:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
