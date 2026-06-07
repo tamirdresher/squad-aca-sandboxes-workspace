@@ -46,6 +46,22 @@ def _redacted_resource_id() -> str:
     return "/" + "/".join(["subscriptions", "<redacted>"])
 
 
+def _forbidden_token_gate_names() -> tuple[str, ...]:
+    return (
+        "GH" + "_TOKEN",
+        "GITHUB" + "_TOKEN",
+        "SQUAD_ACA" + "_GITHUB" + "_TOKEN",
+    )
+
+
+def _assert_no_forbidden_token_gate_references(test_case: unittest.TestCase, shell: str) -> None:
+    for forbidden in _forbidden_token_gate_names():
+        test_case.assertIsNone(
+            re.search(rf"(?<![A-Z0-9_]){re.escape(forbidden)}(?![A-Z0-9_])", shell),
+            msg=f"proof shell must not reference {forbidden}",
+        )
+
+
 class WorkflowTests(unittest.TestCase):
     def test_local_workflow_produces_artifact_and_review(self) -> None:
         state = run_workflow(mode="local", workspace_id="unit-test-workspace")
@@ -93,8 +109,7 @@ class WorkflowTests(unittest.TestCase):
 
         self.assertIn("copilot", shell)
         self.assertIn("squad", shell)
-        self.assertNotIn("SQUAD_ACA_GITHUB_TOKEN", shell)
-        self.assertNotIn("GH_TOKEN", shell)
+        _assert_no_forbidden_token_gate_references(self, shell)
 
     def test_copilot_squad_proof_command_uses_fixed_gates_and_prompt(self) -> None:
         shell = get_command("copilot_squad_proof").shell
@@ -102,11 +117,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("SQUAD_REAL_AGENT_PROOF", shell)
         self.assertIn("SQUAD_COPILOT_EGRESS_ACK", shell)
         self.assertIn("SQUAD_COPILOT_CREDENTIALS_ACK", shell)
-        self.assertIn("SQUAD_ACA_GITHUB_TOKEN", shell)
+        self.assertIn("COPILOT_GITHUB_TOKEN", shell)
         self.assertIn("SQUAD_ACA_PROOF_NONCE=", shell)
         self.assertIn('"copilot"', shell)
         self.assertIn('"-p"', shell)
         self.assertNotIn("input(", shell)
+        _assert_no_forbidden_token_gate_references(self, shell)
 
     def test_embedded_python_payloads_run_in_local_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as workspace_dir:
@@ -162,7 +178,7 @@ class AzureClientTests(unittest.TestCase):
             "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
         }
         with patch.dict(os.environ, env, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "SQUAD_ACA_GITHUB_TOKEN"):
+            with self.assertRaisesRegex(RuntimeError, "COPILOT_GITHUB_TOKEN"):
                 command_plan()
 
     def test_command_plan_prompt_gate_adds_proof_when_enabled(self) -> None:
@@ -171,7 +187,7 @@ class AzureClientTests(unittest.TestCase):
             "SQUAD_REAL_AGENT_PROOF_LEVEL": "prompt",
             "SQUAD_COPILOT_EGRESS_ACK": "true",
             "SQUAD_COPILOT_CREDENTIALS_ACK": "true",
-            "SQUAD_ACA_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
+            "COPILOT_GITHUB_TOKEN": "github_pat_" + ("A" * 82),
         }
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(
@@ -361,8 +377,8 @@ class AzureClientTests(unittest.TestCase):
                 "Authorization: Bearer " + ("C" * 32),
                 "Authorization: token " + ("D" * 32),
                 "Authorization: Basic " + ("E" * 32),
-                "SQUAD_ACA_GITHUB_TOKEN=github_pat_" + ("F" * 82),
-                "GH_TOKEN=gho_" + ("G" * 36),
+                "COPILOT_GITHUB_TOKEN=github_pat_" + ("F" * 82),
+                "legacy_token_name=gho_" + ("G" * 36),
                 "jwt=" + jwt,
             ]
         )

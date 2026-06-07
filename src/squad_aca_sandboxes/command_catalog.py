@@ -141,16 +141,14 @@ def _build_copilot_squad_proof_shell() -> str:
         if not enabled("SQUAD_COPILOT_CREDENTIALS_ACK"):
             sys.exit("SQUAD_COPILOT_CREDENTIALS_ACK must be true for copilot_squad_proof")
 
-        token = os.getenv("SQUAD_ACA_GITHUB_TOKEN", "")
+        token = os.getenv("COPILOT_GITHUB_TOKEN", "")
         if not token:
-            sys.exit("SQUAD_ACA_GITHUB_TOKEN is required for copilot_squad_proof")
+            sys.exit("COPILOT_GITHUB_TOKEN is required for copilot_squad_proof")
         for executable in ("copilot", "squad"):
             if shutil.which(executable) is None:
                 sys.exit(executable + " is required for copilot_squad_proof")
 
         nonce = secrets.token_hex(12)
-        env = os.environ.copy()
-        env["GH_TOKEN"] = token
         prompt = (
             "Return exactly this line and nothing else: "
             f"SQUAD_ACA_PROOF_NONCE={nonce}"
@@ -180,7 +178,6 @@ def _build_copilot_squad_proof_shell() -> str:
             capture_output=True,
             text=True,
             timeout=180,
-            env=env,
         )
         print("copilot_exit=" + str(copilot_result.returncode))
         print(copilot_result.stdout.strip())

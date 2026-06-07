@@ -129,8 +129,8 @@ def _require_real_agent_proof_gate() -> None:
         raise RuntimeError("SQUAD_COPILOT_EGRESS_ACK=true is required for prompt-level proof")
     if not _env_bool("SQUAD_COPILOT_CREDENTIALS_ACK", False):
         raise RuntimeError("SQUAD_COPILOT_CREDENTIALS_ACK=true is required for prompt-level proof")
-    if not os.getenv("SQUAD_ACA_GITHUB_TOKEN"):
-        raise RuntimeError("SQUAD_ACA_GITHUB_TOKEN is required for prompt-level proof")
+    if not os.getenv("COPILOT_GITHUB_TOKEN"):
+        raise RuntimeError("COPILOT_GITHUB_TOKEN is required for prompt-level proof")
 
 
 class AzureSandboxWorkspace:

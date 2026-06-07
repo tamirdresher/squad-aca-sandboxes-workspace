@@ -10,12 +10,12 @@ _RESOURCE_ID_PREFIX = "/" + "subscriptions" + "/"
 _RESOURCE_ID = re.compile(re.escape(_RESOURCE_ID_PREFIX) + r"[^\s\"']+", re.IGNORECASE)
 _REDACTED_RESOURCE_ID = _RESOURCE_ID_PREFIX + "<redacted>"
 _SUBSCRIPTION_KEY_VALUE = re.compile(r"(subscription(?:_id|Id)?\s*[=:]\s*)[^\s,\"'}]+", re.IGNORECASE)
-_GITHUB_TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
+_GIT_PROVIDER_TOKEN_VALUE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
 _AUTH_HEADER = re.compile(
     r"(Authorization\s*:\s*)(?:Bearer|token|Basic)\s+[^\s,\"'}]+",
     re.IGNORECASE,
 )
-_TOKEN_ENV_ASSIGNMENT = re.compile(r"\b((?:GH_TOKEN|SQUAD_ACA_GITHUB_TOKEN)\s*=\s*)[^\s,\"'}]+")
+_TOKEN_ENV_ASSIGNMENT = re.compile(r"\b((?:COPILOT_GITHUB_TOKEN)\s*=\s*)[^\s,\"'}]+")
 _JWT = re.compile(r"\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
 
 
@@ -35,7 +35,7 @@ def redact_text(value: object) -> str:
     text = str(value)
     text = _AUTH_HEADER.sub(r"\1<REDACTED_AUTH_HEADER>", text)
     text = _TOKEN_ENV_ASSIGNMENT.sub(r"\1<REDACTED_GITHUB_TOKEN>", text)
-    text = _GITHUB_TOKEN.sub("<REDACTED_GITHUB_TOKEN>", text)
+    text = _GIT_PROVIDER_TOKEN_VALUE.sub("<REDACTED_GITHUB_TOKEN>", text)
     text = _JWT.sub("<REDACTED_JWT>", text)
     text = _RESOURCE_ID.sub(_REDACTED_RESOURCE_ID, text)
     text = _SUBSCRIPTION_KEY_VALUE.sub(r"\1<redacted>", text)

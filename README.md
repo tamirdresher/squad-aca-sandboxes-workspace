@@ -136,10 +136,10 @@ $env:SQUAD_REAL_AGENT_PROOF = 'true'
 $env:SQUAD_REAL_AGENT_PROOF_LEVEL = 'prompt'
 $env:SQUAD_COPILOT_EGRESS_ACK = 'true'
 $env:SQUAD_COPILOT_CREDENTIALS_ACK = 'true'
-$env:SQUAD_ACA_GITHUB_TOKEN = '<disposable-fine-grained-token>'
+$env:COPILOT_GITHUB_TOKEN = '<disposable-fine-grained-token>'
 ```
 
-`SQUAD_ACA_GITHUB_TOKEN` is an optional local-only variable for a disposable fine-grained GitHub token used by gated ACA sandbox proof runs. Do not commit real values. Do not capture this value in logs, screenshots, run summaries, or snapshots. If GitHub CLI compatibility requires `GH_TOKEN`, map it transiently at process/sandbox launch only; do not store `GH_TOKEN` in `.env.example` or persistent config.
+`COPILOT_GITHUB_TOKEN` is an optional in-sandbox variable for a disposable fine-grained GitHub token used by gated ACA sandbox proof runs. Do not commit real values. Do not capture this value in logs, screenshots, run summaries, or snapshots.
 
 Sandbox proof artifacts must not include token-bearing command lines, auth headers, JWTs, cookies, or environment snapshots. All such values must be redacted before sharing or committing.
 
