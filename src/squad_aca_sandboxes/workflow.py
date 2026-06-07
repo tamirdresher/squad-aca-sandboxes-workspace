@@ -16,10 +16,14 @@ def default_intake() -> Intake:
 
 
 def run_workflow(*, mode: str = "local", workspace_id: str | None = None, workspace: SandboxWorkspace | None = None) -> WorkflowState:
-    """Run the small Squad/LangGraph-ish flow.
+    """Run the small Squad/LangGraph-ish control-plane flow.
 
-    Flow: intake -> create/resume sandbox workspace -> deterministic commands ->
-    artifact capture -> optional snapshot/suspend -> Squad review -> result.
+    This mirrors the Part 1/2 architecture:
+
+    - graph state owns the intake, workspace id, command results, artifact, and review.
+    - graph nodes choose command *ids* from the catalog; they never build shell text.
+    - the sandbox workspace is the durable execution boundary for those commands.
+    - the artifact becomes normal graph state again before the deterministic Squad review.
     """
 
     intake = default_intake()
@@ -29,11 +33,15 @@ def run_workflow(*, mode: str = "local", workspace_id: str | None = None, worksp
         mode=mode,
     )
 
+    # SandboxGates are evaluated before build_workspace so unsafe prompt-proof
+    # configuration cannot accidentally resume or create a token-bearing sandbox.
     plan = command_plan()
     sandbox = workspace or build_workspace(mode, state.workspace_id)
     state.sandbox_log_id = sandbox.log_id
 
     for command_id in plan:
+        # The control plane passes only a catalog key. The sandbox adapter resolves
+        # that key to a fixed shell command and rejects anything not in COMMANDS.
         result = sandbox.exec_command(command_id)
         state.command_results.append(result)
         if result.exit_code != 0:

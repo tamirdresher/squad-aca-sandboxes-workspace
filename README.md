@@ -7,14 +7,20 @@ The scenario is fictional and public-safe: a Squad reviews deterministic signals
 ## What the demo shows
 
 ```text
-intake
-  -> create/resume sandbox workspace
-  -> run allowlisted deterministic workspace commands inside the sandbox
-  -> capture review artifact
-  -> optionally snapshot or suspend non-authenticated stateful workspace when supported/configured
-  -> Squad review
-  -> result
+Part 1/2 app control plane (LangGraph/Squad)
+  -> graph state: intake + workspace id
+  -> SandboxGates: fail-closed safety switches
+  -> ACA Sandbox workspace: create/resume isolated filesystem/process boundary
+  -> COMMANDS catalog: fixed command ids, fixed shell, no model-written shell
+  -> result artifact: /workspace/squad-part3-northwind/artifacts/review.md
+  -> graph state: command_results + artifact + deterministic Squad review
 ```
+
+The important integration point is that the app remains the control plane. It
+does not hand a user prompt or arbitrary shell to the sandbox. It persists a
+workspace id in graph state, chooses allowlisted command ids, executes those
+commands in an ACA Sandbox workspace, then copies the resulting artifact back
+into graph state for review/routing.
 
 Azure mode calls the official Python package `azure-containerapps-sandbox`:
 
@@ -26,6 +32,84 @@ Azure mode calls the official Python package `azure-containerapps-sandbox`:
 - `begin_stop().result()` when `ACA_SANDBOX_SUSPEND_AT_END=true` for non-authenticated runs
 
 Local mode simulates the same control-plane flow in-process so the sample is runnable without Azure.
+
+## How this extends the Part 1/2 architecture
+
+Part 1/2 established two roles:
+
+1. **Deterministic app control plane** — LangGraph/Squad owns intake, state,
+   routing, review gates, and user-visible decisions.
+2. **Dynamic execution sessions** — tools run outside the app process so the
+   control plane can observe results without giving the model direct shell
+   control.
+
+Part 3 keeps the first role and swaps the execution substrate to **ACA
+Sandboxes** when the app needs a persistent workspace filesystem:
+
+| Part 1/2 concept | Part 3 sample location | What changes |
+| --- | --- | --- |
+| Graph state | `WorkflowState` in `src/squad_aca_sandboxes/models.py` | Adds `workspace_id`, `sandbox_log_id`, `command_results`, `artifact`, and optional `snapshot_log_id`. |
+| Tool routing node | `run_workflow()` in `src/squad_aca_sandboxes/workflow.py` | Selects command ids from `command_plan()` before building the sandbox. |
+| Tool execution session | `SandboxWorkspace` in `src/squad_aca_sandboxes/sandbox_client.py` | Local simulator or real ACA Sandbox adapter. |
+| Tool allowlist | `COMMANDS` in `src/squad_aca_sandboxes/command_catalog.py` | Fixed shell scripts keyed by ids such as `prepare_workspace` and `analyze_workspace`. |
+| Safety gates | `SandboxGates` in `src/squad_aca_sandboxes/sandbox_client.py` | Centralizes env-driven fail-closed decisions for proof commands, credentials, snapshots, resume, and suspend. |
+| Tool output | `review.md` artifact | Copied into `WorkflowState.artifact`, then reviewed by deterministic app logic. |
+
+The blog should describe ACA Sandboxes as the "workspace behind the tool node":
+the graph still decides, records, and reviews; the sandbox only runs fixed
+workspace commands and returns stdout/stderr/artifacts.
+
+## Control-plane to sandbox mapping
+
+1. `default_intake()` creates fictional input for the app.
+2. `WorkflowState.workspace_id` is the app's durable handle for the workspace.
+3. `command_plan()` evaluates `SandboxGates` and returns command ids only.
+4. `build_workspace()` maps the mode to either `LocalSandboxWorkspace` or
+   `AzureSandboxWorkspace`.
+5. `AzureSandboxWorkspace` creates/resumes the ACA Sandbox and calls
+   `sandbox.exec(COMMANDS[command_id].shell, working_directory="/")`.
+6. `read_artifact` streams the generated Markdown artifact back into
+   `WorkflowState.artifact`.
+7. `review_artifact()` uses the artifact from graph state; it does not inspect
+   the sandbox directly.
+
+That is the code/config story: app state chooses a workspace and command ids;
+ACA Sandboxes provide the isolated workspace; artifacts cross back into graph
+state as the observable result.
+
+## SandboxGates and command catalog
+
+`SandboxGates` is intentionally small and explicit. It converts environment
+variables into a value object before any Azure sandbox is created, so unsafe
+settings fail closed before cloud state or token-bearing state can be touched.
+
+| Gate/config | Default | Meaning |
+| --- | --- | --- |
+| `SQUAD_REAL_AGENT_PROOF` | `false` | Keeps the default run fully deterministic. When `true`, only extra proof commands selected by `SQUAD_REAL_AGENT_PROOF_LEVEL` may run. |
+| `SQUAD_REAL_AGENT_PROOF_LEVEL` | `versions` | `versions` adds `inspect_toolchain` only. `prompt` is present for the future but currently fails closed. |
+| `SQUAD_REAL_AGENT_PROOF_REQUIRED` | `false` | Makes the run fail if proof was expected but not enabled. Useful for validation pipelines. |
+| `SQUAD_COPILOT_EGRESS_ACK` | `false` | Future prompt proof acknowledgement for Copilot/GitHub egress. Not enough by itself; prompt proof still fails closed. |
+| `SQUAD_COPILOT_CREDENTIALS_ACK` | `false` | Future prompt proof acknowledgement for disposable credentials. Not enough by itself; prompt proof still fails closed. |
+| `COPILOT_GITHUB_TOKEN` | empty | Only future token name accepted for prompt proof. `GH_TOKEN` and `GITHUB_TOKEN` are rejected for that path. |
+| `ACA_SANDBOX_ID` | empty | Resume an existing sandbox. Requires `ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK=true` and is rejected for prompt proof. |
+| `ACA_SANDBOX_SNAPSHOT_ID` | empty | Restore workspace state from a snapshot. Requires `ACA_SANDBOX_EGRESS_PRECONFIGURED_ACK=true` and is rejected for prompt proof. |
+| `ACA_SANDBOX_CREATE_IF_MISSING` | `false` | Allows new sandbox creation when no existing id is supplied. New deterministic sandboxes use default-deny egress. |
+| `ACA_SANDBOX_CREATE_SNAPSHOT` | `false` | Captures non-authenticated workspace state after the run. Rejected for prompt proof. |
+| `ACA_SANDBOX_SUSPEND_AT_END` | `true` | Stops/suspends non-authenticated workspace state when possible. Rejected for prompt proof because token-bearing proof would require delete-after-run. |
+
+`COMMANDS` contains the only shell snippets the workflow can execute:
+
+| Command id | Purpose | Result in graph state |
+| --- | --- | --- |
+| `prepare_workspace` | Writes fictional `signals.json` under `/workspace/squad-part3-northwind`. | Adds a successful command result. |
+| `analyze_workspace` | Reads `signals.json`, computes a deterministic score, writes `artifacts/review.md`. | Adds a successful command result. |
+| `read_artifact` | Prints `artifacts/review.md`. | Populates `WorkflowState.artifact`. |
+| `inspect_toolchain` | Optional unauthenticated proof that `copilot`, `gh`, `node`, `npm`, and `squad` are or are not installed. | Adds a command result without needing a token. |
+| `copilot_squad_proof` | Future fixed nonce prompt proof. | Currently unreachable because `SandboxGates` fail closed. |
+
+Do not add commands that interpolate user text, model output, token values, or
+raw Azure identifiers into shell. Add a new catalog entry, a gate if needed, and
+tests showing how the result maps back to `WorkflowState`.
 
 ## Repository status
 
@@ -192,4 +276,4 @@ tests/
 
 ## Notes for Part 3
 
-This sample is deliberately separate from the Part 2 Dynamic Sessions sample. Dynamic Sessions use a session pool endpoint and request identifiers. ACA Sandboxes use `azure-containerapps-sandbox`, sandbox groups, sandbox clients, and sandbox `exec` calls.
+This sample is deliberately separate from the Part 2 Dynamic Sessions sample. Dynamic Sessions use a session pool endpoint and request identifiers. ACA Sandboxes use `azure-containerapps-sandbox`, sandbox groups, sandbox clients, and sandbox `exec` calls. The architectural through-line is the same: the app owns orchestration and state; the external execution substrate returns bounded results.

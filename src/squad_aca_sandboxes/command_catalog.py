@@ -218,6 +218,10 @@ def _build_copilot_squad_proof_shell() -> str:
     )
 
 
+# The command catalog is the boundary between the app control plane and ACA
+# Sandboxes. LangGraph/Squad logic may select one of these command ids, but it
+# must not synthesize shell. That keeps tool execution deterministic, auditable,
+# and easy to map back into WorkflowState.command_results.
 COMMANDS: dict[str, SandboxCommand] = {
     "prepare_workspace": SandboxCommand(
         command_id="prepare_workspace",

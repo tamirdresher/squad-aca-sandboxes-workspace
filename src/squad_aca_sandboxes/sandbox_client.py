@@ -113,6 +113,95 @@ class AzureSandboxConfig:
         )
 
 
+@dataclass(frozen=True)
+class SandboxGates:
+    """Environment-derived safety switches for the sandbox workflow.
+
+    Part 1/2's app/control-plane code decides *which catalog entry* should run.
+    These gates decide whether the control plane is allowed to attach extra
+    proof commands or reuse/snapshot/suspend Azure sandbox state. Keeping them
+    in one value object makes the fail-closed policy visible and testable.
+    """
+
+    real_agent_proof: bool = False
+    real_agent_proof_required: bool = False
+    real_agent_proof_level: str = "versions"
+    copilot_egress_ack: bool = False
+    copilot_credentials_ack: bool = False
+    copilot_github_token_present: bool = False
+    legacy_token_names_present: tuple[str, ...] = ()
+    sandbox_id_present: bool = False
+    snapshot_id_present: bool = False
+    create_if_missing: bool = False
+    create_snapshot: bool = False
+    suspend_at_end: bool = True
+
+    @classmethod
+    def from_env(cls) -> "SandboxGates":
+        legacy_token_names = tuple(
+            name for name in ("GH" + "_TOKEN", "GITHUB" + "_TOKEN") if os.getenv(name)
+        )
+        return cls(
+            real_agent_proof=_env_bool("SQUAD_REAL_AGENT_PROOF", False),
+            real_agent_proof_required=_env_bool("SQUAD_REAL_AGENT_PROOF_REQUIRED", False),
+            real_agent_proof_level=os.getenv("SQUAD_REAL_AGENT_PROOF_LEVEL", "versions").strip().lower(),
+            copilot_egress_ack=_env_bool("SQUAD_COPILOT_EGRESS_ACK", False),
+            copilot_credentials_ack=_env_bool("SQUAD_COPILOT_CREDENTIALS_ACK", False),
+            copilot_github_token_present=bool(os.getenv("COPILOT_GITHUB_TOKEN")),
+            legacy_token_names_present=legacy_token_names,
+            sandbox_id_present=bool(os.getenv("ACA_SANDBOX_ID")),
+            snapshot_id_present=bool(os.getenv("ACA_SANDBOX_SNAPSHOT_ID")),
+            create_if_missing=_env_bool("ACA_SANDBOX_CREATE_IF_MISSING", False),
+            create_snapshot=_env_bool("ACA_SANDBOX_CREATE_SNAPSHOT", False),
+            suspend_at_end=_env_bool("ACA_SANDBOX_SUSPEND_AT_END", True),
+        )
+
+    def command_plan(self) -> list[str]:
+        """Return the only sandbox commands the graph is allowed to execute."""
+
+        commands = ["prepare_workspace", "analyze_workspace", "read_artifact"]
+        if self.real_agent_proof_required and not self.real_agent_proof:
+            raise RuntimeError("SQUAD_REAL_AGENT_PROOF=true is required when SQUAD_REAL_AGENT_PROOF_REQUIRED=true")
+        if not self.real_agent_proof:
+            return commands
+
+        if self.real_agent_proof_level not in {"versions", "prompt"}:
+            raise RuntimeError("SQUAD_REAL_AGENT_PROOF_LEVEL must be 'versions' or 'prompt'")
+
+        commands.append("inspect_toolchain")
+        if self.real_agent_proof_level == "prompt":
+            self.require_prompt_proof_is_safe()
+            commands.append("copilot_squad_proof")
+        return commands
+
+    def require_prompt_proof_is_safe(self) -> None:
+        """Fail closed until Worf/B'Elanna-approved credential and egress controls exist."""
+
+        if not self.copilot_egress_ack:
+            raise RuntimeError("SQUAD_COPILOT_EGRESS_ACK=true is required for prompt-level proof")
+        if not self.copilot_credentials_ack:
+            raise RuntimeError("SQUAD_COPILOT_CREDENTIALS_ACK=true is required for prompt-level proof")
+        if not self.copilot_github_token_present:
+            raise RuntimeError("COPILOT_GITHUB_TOKEN is required for prompt-level proof")
+        for forbidden in self.legacy_token_names_present:
+            raise RuntimeError(f"{forbidden} must not be set for prompt-level proof; use COPILOT_GITHUB_TOKEN only")
+        if self.sandbox_id_present:
+            raise RuntimeError("Prompt-level proof requires a fresh proof-only sandbox; ACA_SANDBOX_ID is not allowed")
+        if self.snapshot_id_present:
+            raise RuntimeError("Prompt-level proof cannot restore token-bearing state; ACA_SANDBOX_SNAPSHOT_ID is not allowed")
+        if self.create_snapshot:
+            raise RuntimeError("Prompt-level proof cannot create snapshots; ACA_SANDBOX_CREATE_SNAPSHOT=true is not allowed")
+        if not self.create_if_missing:
+            raise RuntimeError("Prompt-level proof requires ACA_SANDBOX_CREATE_IF_MISSING=true for a fresh proof-only sandbox")
+        if self.suspend_at_end:
+            raise RuntimeError("Prompt-level proof cannot suspend/stop token-bearing state; delete-after-run is required instead")
+        raise RuntimeError(
+            "Prompt-level proof is not enabled yet: this sample does not guarantee SDK delete-after-run "
+            "lifecycle controls or enforce and verify an egress allowlist. Use "
+            "SQUAD_REAL_AGENT_PROOF_LEVEL=versions until those controls are implemented."
+        )
+
+
 def _env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
     if value is None:
@@ -125,30 +214,7 @@ def _real_agent_proof_level() -> str:
 
 
 def _require_real_agent_proof_gate() -> None:
-    if not _env_bool("SQUAD_COPILOT_EGRESS_ACK", False):
-        raise RuntimeError("SQUAD_COPILOT_EGRESS_ACK=true is required for prompt-level proof")
-    if not _env_bool("SQUAD_COPILOT_CREDENTIALS_ACK", False):
-        raise RuntimeError("SQUAD_COPILOT_CREDENTIALS_ACK=true is required for prompt-level proof")
-    if not os.getenv("COPILOT_GITHUB_TOKEN"):
-        raise RuntimeError("COPILOT_GITHUB_TOKEN is required for prompt-level proof")
-    for forbidden in ("GH" + "_TOKEN", "GITHUB" + "_TOKEN"):
-        if os.getenv(forbidden):
-            raise RuntimeError(f"{forbidden} must not be set for prompt-level proof; use COPILOT_GITHUB_TOKEN only")
-    if os.getenv("ACA_SANDBOX_ID"):
-        raise RuntimeError("Prompt-level proof requires a fresh proof-only sandbox; ACA_SANDBOX_ID is not allowed")
-    if os.getenv("ACA_SANDBOX_SNAPSHOT_ID"):
-        raise RuntimeError("Prompt-level proof cannot restore token-bearing state; ACA_SANDBOX_SNAPSHOT_ID is not allowed")
-    if _env_bool("ACA_SANDBOX_CREATE_SNAPSHOT", False):
-        raise RuntimeError("Prompt-level proof cannot create snapshots; ACA_SANDBOX_CREATE_SNAPSHOT=true is not allowed")
-    if not _env_bool("ACA_SANDBOX_CREATE_IF_MISSING", False):
-        raise RuntimeError("Prompt-level proof requires ACA_SANDBOX_CREATE_IF_MISSING=true for a fresh proof-only sandbox")
-    if _env_bool("ACA_SANDBOX_SUSPEND_AT_END", True):
-        raise RuntimeError("Prompt-level proof cannot suspend/stop token-bearing state; delete-after-run is required instead")
-    raise RuntimeError(
-        "Prompt-level proof is not enabled yet: this sample does not guarantee SDK delete-after-run "
-        "lifecycle controls or enforce and verify an egress allowlist. Use "
-        "SQUAD_REAL_AGENT_PROOF_LEVEL=versions until those controls are implemented."
-    )
+    SandboxGates.from_env().require_prompt_proof_is_safe()
 
 
 class AzureSandboxWorkspace:
@@ -272,20 +338,5 @@ def build_workspace(mode: str, workspace_id: str) -> SandboxWorkspace:
     raise ValueError("SQUAD_SANDBOX_MODE must be 'local' or 'azure'")
 
 
-def command_plan() -> list[str]:
-    commands = ["prepare_workspace", "analyze_workspace", "read_artifact"]
-    proof_enabled = _env_bool("SQUAD_REAL_AGENT_PROOF", False)
-    if _env_bool("SQUAD_REAL_AGENT_PROOF_REQUIRED", False) and not proof_enabled:
-        raise RuntimeError("SQUAD_REAL_AGENT_PROOF=true is required when SQUAD_REAL_AGENT_PROOF_REQUIRED=true")
-    if not proof_enabled:
-        return commands
-
-    level = _real_agent_proof_level()
-    if level not in {"versions", "prompt"}:
-        raise RuntimeError("SQUAD_REAL_AGENT_PROOF_LEVEL must be 'versions' or 'prompt'")
-
-    commands.append("inspect_toolchain")
-    if level == "prompt":
-        _require_real_agent_proof_gate()
-        commands.append("copilot_squad_proof")
-    return commands
+def command_plan(gates: SandboxGates | None = None) -> list[str]:
+    return (gates or SandboxGates.from_env()).command_plan()
