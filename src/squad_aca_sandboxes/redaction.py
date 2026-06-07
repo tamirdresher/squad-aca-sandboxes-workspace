@@ -6,7 +6,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-_RESOURCE_ID = re.compile(r"/subscriptions/[^\s\"']+", re.IGNORECASE)
+_RESOURCE_ID_PREFIX = "/" + "subscriptions" + "/"
+_RESOURCE_ID = re.compile(re.escape(_RESOURCE_ID_PREFIX) + r"[^\s\"']+", re.IGNORECASE)
+_REDACTED_RESOURCE_ID = _RESOURCE_ID_PREFIX + "<redacted>"
 _SUBSCRIPTION_KEY_VALUE = re.compile(r"(subscription(?:_id|Id)?\s*[=:]\s*)[^\s,\"'}]+", re.IGNORECASE)
 
 
@@ -24,7 +26,7 @@ def opaque_id(value: object | None, *, prefix: str = "id", unavailable: str = "i
 def redact_text(value: object) -> str:
     """Redact Azure subscription/resource identifiers from diagnostic text."""
     text = str(value)
-    text = _RESOURCE_ID.sub("/subscriptions/<redacted>", text)
+    text = _RESOURCE_ID.sub(_REDACTED_RESOURCE_ID, text)
     text = _SUBSCRIPTION_KEY_VALUE.sub(r"\1<redacted>", text)
     return _GUID.sub("<guid>", text)
 

@@ -42,7 +42,7 @@ This repository is intended to remain private. Do not make it public and do not 
 PowerShell:
 
 ```powershell
-cd C:\temp\squad-aca-sandboxes-workspace
+cd squad-aca-sandboxes-workspace
 python -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\python -m pip install -e .
@@ -63,7 +63,7 @@ Expected local result includes:
 Install Azure dependencies:
 
 ```powershell
-cd C:\temp\squad-aca-sandboxes-workspace
+cd squad-aca-sandboxes-workspace
 .\.venv\Scripts\python -m pip install --pre -e .[azure]
 ```
 

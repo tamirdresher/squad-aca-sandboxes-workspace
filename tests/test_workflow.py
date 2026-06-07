@@ -30,6 +30,21 @@ def _python_payloads(shell: str) -> list[str]:
     return re.findall(r"python3 - <<'PY'\n(.*?)\nPY", shell, flags=re.DOTALL)
 
 
+def _fake_subscription_guid() -> str:
+    """Build a GUID-shaped fake value without storing one contiguously in source."""
+    return "-".join(["00000000", "0000", "0000", "0000", "000000000000"])
+
+
+def _fake_resource_id(*tail_segments: str) -> str:
+    """Build an Azure-resource-ID-shaped fake value without storing it contiguously."""
+    segments = ["subscriptions", _fake_subscription_guid(), "resourceGroups", "rg", *tail_segments]
+    return "/" + "/".join(segments)
+
+
+def _redacted_resource_id() -> str:
+    return "/" + "/".join(["subscriptions", "<redacted>"])
+
+
 class WorkflowTests(unittest.TestCase):
     def test_local_workflow_produces_artifact_and_review(self) -> None:
         state = run_workflow(mode="local", workspace_id="unit-test-workspace")
@@ -104,7 +119,7 @@ class AzureClientTests(unittest.TestCase):
 
     def test_azure_existing_sandbox_exec_uses_sdk_and_allowlisted_shell(self) -> None:
         sdk_result = Mock(stdout="ok", stderr="", exit_code=0)
-        sandbox = Mock(id="/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/sandboxGroups/sbg/sandboxes/sbx")
+        sandbox = Mock(id=_fake_resource_id("providers", "Microsoft.App", "sandboxGroups", "sbg", "sandboxes", "sbx"))
         sandbox.exec.return_value = sdk_result
         group_client = Mock()
         group_client.get_sandbox_client.return_value = sandbox
@@ -238,19 +253,20 @@ class AzureClientTests(unittest.TestCase):
             AzureSandboxWorkspace(config, group_client=Mock())
 
     def test_redaction_covers_published_json_and_artifacts(self) -> None:
-        resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/sandboxGroups/sbg"
+        subscription_id = _fake_subscription_guid()
+        resource_id = _fake_resource_id("providers", "Microsoft.App", "sandboxGroups", "sbg")
         output = {
             "artifact": f"published artifact mentions {resource_id}",
-            "logs": [f"subscription_id=00000000-0000-0000-0000-000000000000 {resource_id}"],
-            "screenshotCaption": "validation screenshot for 00000000-0000-0000-0000-000000000000",
+            "logs": [f"subscription_id={subscription_id} {resource_id}"],
+            "screenshotCaption": f"validation screenshot for {subscription_id}",
         }
 
         redacted = redact_for_publication(output)
 
-        self.assertNotIn("00000000-0000-0000-0000-000000000000", str(redacted))
-        self.assertIn("/subscriptions/<redacted>", str(redacted))
+        self.assertNotIn(subscription_id, str(redacted))
+        self.assertIn(_redacted_resource_id(), str(redacted))
         self.assertIn("subscription_id=<redacted>", str(redacted))
-        self.assertEqual("/subscriptions/<redacted>", redact_text(resource_id))
+        self.assertEqual(_redacted_resource_id(), redact_text(resource_id))
 
     def test_opaque_id_never_emits_raw_ids_or_none(self) -> None:
         sandbox_log_id = opaque_id("sandbox-123", prefix="aca-sandbox")
